@@ -1,0 +1,399 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+:root { color-scheme: dark; font: 14px/1.4 ui-monospace, Consolas, monospace; color: #fff; background: #050505; }
+body { margin: 0; }
+button, input, textarea { font: inherit; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #fff; }
+.hud-radar-svg circle { transform-box: view-box; transform-origin: 50% 50%; }
+.loja-reactor-wrap .insignia {
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: #050505;
+  box-shadow: 0 0 14px #38bdf880;
+}
+.loja-reactor-wrap img { width: 100%; height: 100%; object-fit: contain; border-radius: 50%; }
+#supplements-calendar-workspace,
+#jarvis-loja-note-panel {
+  color: #FFFFFF;
+  background: #050505;
+  color-scheme: dark;
+}
+#supplements-calendar-workspace[hidden],
+#jarvis-loja-note-panel[hidden] { display: none; }
+
+
+#supplements-calendar-workspace {
+  position: relative;
+  min-height: 100dvh;
+  height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 14px;
+}
+#supplements-calendar-workspace .panel-heading {
+  flex: none;
+  min-height: 28px;
+  margin-bottom: 8px;
+  padding: 0 0 5px;
+  background: #050505;
+  border-color: #480000;
+}
+#loja-title { margin: 0; font-size: clamp(.75rem, 2vw, 1rem); text-transform: uppercase; }
+#supplements-calendar-workspace .panel-heading button { min-height: 24px; padding: 2px 6px; font-size: .75rem; }
+#supplements-calendar-workspace button:focus-visible { outline: 1px solid #FFFFFF; outline-offset: -2px; }
+#supplements-calendar-workspace h2 { font-size: 1rem; }
+#supplements-calendar-workspace button,
+#jarvis-loja-note-panel button {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid #480000;
+  border-radius: 6px;
+  color: #FFFFFF;
+  background: #050505;
+  font: inherit;
+  cursor: pointer;
+}
+#supplements-calendar-workspace button:not(:disabled):is(:hover,:focus-visible),
+#supplements-calendar-workspace button[aria-pressed="true"],
+#jarvis-loja-note-panel button:is(:hover,:focus-visible) {
+  border-color: #FFFFFF;
+  background: #480000;
+}
+#supplements-calendar-workspace button:disabled { opacity: .58; cursor: default; }
+#supplements-calendar-workspace .loja-primary,
+#supplements-calendar-workspace .loja-month-days .has-products,
+#jarvis-loja-note-panel button { background: #480000; }
+
+.loja-annual-grid {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.loja-circuit-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  fill: none;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.loja-circuit-rail { stroke: rgba(255, 255, 255, .14); stroke-width: 1.5; }
+.loja-circuit-pulse {
+  stroke: #38BDF8;
+  stroke-width: 1.5;
+  stroke-dasharray: 28 240;
+  filter: drop-shadow(0 0 3px #38BDF8);
+  animation: lojaCircuitPulse 3.6s linear infinite;
+}
+.loja-circuit-pulse.has-products { stroke: #FF1E1E; filter: drop-shadow(0 0 3px #FF1E1E); }
+@keyframes lojaCircuitPulse { to { stroke-dashoffset: -268; } }
+.loja-month-card {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  grid-area: var(--loja-row) / var(--loja-column);
+  padding: 4px 7px;
+  color: #FFFFFF;
+  background: #050505;
+  border: 1px solid rgba(72, 0, 0, .85);
+  border-radius: 6px;
+  box-shadow: inset 0 0 14px rgba(72, 0, 0, .35), 0 0 10px rgba(72, 0, 0, .45);
+}
+.loja-month-card::before, .loja-month-card::after {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  content: "";
+  pointer-events: none;
+  border-color: #480000;
+  border-style: solid;
+  border-width: 1px 0 0 1px;
+  box-shadow: -2px -2px 5px #480000;
+}
+.loja-month-card::before { inset: 2px auto auto 2px; }
+.loja-month-card::after { inset: auto 2px 2px auto; transform: rotate(180deg); }
+#supplements-calendar-workspace .loja-month-card h2 { margin: 0 0 2px; line-height: 1; }
+#supplements-calendar-workspace .loja-month-card h2 button {
+  width: 100%;
+  min-height: 0;
+  padding: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.loja-month-days {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: repeat(7, minmax(0, 1fr));
+  gap: 1px 2px;
+  text-align: center;
+  font-size: 10px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.loja-month-days > span, #supplements-calendar-workspace .loja-month-days button {
+  display: grid;
+  place-items: center;
+}
+.loja-month-days .loja-weekday { font-weight: 600; }
+#supplements-calendar-workspace .loja-month-days button {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border-color: #FFFFFF;
+  border-radius: 3px;
+  font-weight: 800;
+}
+.loja-month-days [aria-current="date"] { text-decoration: underline; text-underline-offset: 1px; }
+.loja-day-count {
+  position: absolute;
+  top: 1px;
+  right: 2px;
+  font-size: .5rem;
+  line-height: 1;
+}
+.loja-core {
+  grid-area: 2 / 2 / 4 / 4;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(3px, 1.4vh, 16px);
+}
+.loja-core > * { position: relative; z-index: 2; }
+.loja-reactor {
+  width: clamp(48px, 18vh, 112px);
+  aspect-ratio: 1;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #050505;
+  box-shadow: 0 0 16px rgba(56, 189, 248, .25);
+}
+.loja-reactor img { width: 68%; height: auto; border-radius: 50%; object-fit: contain; }
+.loja-reactor::before, .loja-reactor::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.loja-reactor::before { inset: 0; border: 2px dashed #480000; animation: spinSlow 24s linear infinite; }
+.loja-reactor::after { inset: 6%; border: 1px dashed #FFFFFF; opacity: .65; animation: spinReverse 18s linear infinite; }
+@keyframes spinSlow { to { transform: rotate(360deg); } }
+@keyframes spinReverse { to { transform: rotate(-360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .loja-circuit-pulse, .loja-reactor::before, .loja-reactor::after { animation: none; }
+}
+.loja-year-nav, .loja-core-tools, .loja-radar-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.loja-year-nav strong { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
+.loja-core-tools { flex-wrap: wrap; font-size: .875rem; }
+#supplements-calendar-workspace :is(.loja-year-nav, .loja-core-tools) button { min-height: 26px; padding: 2px 7px; }
+#supplements-calendar-workspace .loja-dialog {
+  box-sizing: border-box;
+  width: min(460px, calc(100vw - 32px));
+  max-height: min(75dvh, 600px);
+  padding: 16px;
+  border: 1px solid #480000;
+  border-radius: 10px;
+  background: #050505;
+  color: #FFFFFF;
+  box-shadow: 0 0 22px rgba(72, 0, 0, .75);
+  overflow: auto;
+}
+.loja-dialog::backdrop { background: rgba(5, 5, 5, .78); }
+.loja-dialog header { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+#loja-radar-list { list-style: none; padding: 0; margin: 8px 0 0; }
+#loja-radar-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid #480000; overflow-wrap: anywhere; }
+@media (max-width: 680px) {
+  #supplements-calendar-workspace { padding-inline: 5px; }
+  .loja-annual-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: auto repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .loja-core { grid-area: 1 / 1 / 2 / -1; flex-flow: row wrap; padding-block: 2px; }
+  .loja-reactor { width: 40px; }
+  .loja-month-card { grid-area: auto; padding: 2px; }
+  .loja-month-days { gap: 0 1px; }
+  .loja-day-count { display: none; }
+  .loja-core-tools { font-size: 10px; }
+  #supplements-calendar-workspace .loja-core-tools button { padding-inline: 4px; }
+}
+@media (max-height: 560px) {
+  #supplements-calendar-workspace { padding-block: 4px; }
+  #supplements-calendar-workspace .panel-heading { margin-bottom: 4px; padding-bottom: 2px; }
+  .loja-annual-grid { gap: 4px; }
+  .loja-month-card { padding-block: 1px; }
+  .loja-month-days { row-gap: 0; font-size: clamp(7px, 1.7dvh, 10px); }
+  .loja-day-count { display: none; }
+}
+#loja-event-form, #loja-event-form label, #jarvis-loja-note-panel { display: grid; gap: 6px; }
+#loja-event-form { margin-top: 8px; gap: 9px; }
+#loja-event-form button, #jarvis-loja-note-panel button { justify-self: start; }
+#loja-event-form input, #loja-event-form textarea, #jarvis-loja-notepad {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #480000;
+  border-radius: 6px;
+  background: #050505;
+  color: #FFFFFF;
+  font: inherit;
+}
+#loja-event-form textarea, #jarvis-loja-notepad { resize: vertical; }
+#loja-event-form :is(input,textarea):focus-visible, #jarvis-loja-notepad:focus-visible { outline: 2px solid #FFFFFF; }
+#jarvis-loja-note-panel { gap: 8px; margin-top: 10px; }
+#loja-notepad-status, #loja-calendar-feedback { font-size: .85rem; overflow-wrap: anywhere; }
+#loja-calendar-feedback { flex: none; margin: 0; }
+#loja-calendar-feedback:not(:empty) { margin-top: 4px; }
+#loja-event-empty { margin-top: 8px; }
+#loja-event-list { margin: 6px 0 0; padding: 0; list-style: none; }
+#loja-event-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 10px; padding: 9px 0; border-bottom: 1px solid #480000; overflow-wrap: anywhere; }
+#loja-event-list :is(p,div) { grid-column: 1 / -1; }
+#loja-event-list div { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  #supplements-calendar-workspace .loja-reactor-wrap :is(.insignia, img, .reactor-core, .reactor-core *) { animation: none; }
+  #loja-annual-grid {
+    position: relative;
+    z-index: 2;
+    height: 100%;
+    align-items: stretch;
+    grid-template-columns: minmax(0, 1fr) 210px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 14px;
+    background: transparent !important;
+  }
+  .loja-month-block {
+    display: grid;
+    min-width: 0;
+    min-height: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  #loja-annual-grid .loja-core {
+    position: relative;
+    z-index: 2;
+    grid-area: auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 12px;
+    background: radial-gradient(ellipse at 50% 29%, #38bdf81c, transparent 64%);
+  }
+  #loja-annual-grid .loja-reactor-wrap {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: min(148px, 100%, 28dvh);
+    aspect-ratio: 1;
+    flex: none;
+    margin: 0 auto;
+  }
+  #loja-annual-grid :is(.loja-year-nav, .loja-core-tools) { width: 100%; }
+  #loja-annual-grid .loja-year-nav {
+    justify-content: space-between;
+    border: 1px solid #8a0000;
+    background: #050505;
+  }
+  #loja-annual-grid .loja-year-nav strong { font-size: 1.2rem; }
+  #loja-annual-grid .loja-core-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 12px; }
+  #loja-annual-grid .loja-core-tools button {
+    width: 100%;
+    min-height: 34px;
+    padding: 3px 6px;
+    border-color: #ff1e1e;
+    border-radius: 0;
+    background: linear-gradient(#480000, #050505 80%);
+    clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px),
+      calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
+  }
+  #loja-annual-grid .loja-core-tools button:not(:disabled):is(:hover, :focus-visible) {
+    border-color: #fff;
+    background: #480000;
+  }
+  #loja-annual-grid .loja-month-card {
+    grid-area: auto;
+    padding: 6px 8px;
+    background: rgba(5, 5, 5, .88);
+    border: 1px solid #8a0000;
+    box-shadow: inset 0 0 14px rgba(72, 0, 0, .45), 0 0 8px rgba(72, 0, 0, .4);
+  }
+  #supplements-calendar-workspace .loja-month-card h2 button {
+    padding: 5px 2px;
+    background: linear-gradient(#480000, #050505);
+    border: 0;
+    border-bottom: 1px solid #8a0000;
+    border-radius: 3px 3px 0 0;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: .08em;
+  }
+  #supplements-calendar-workspace .loja-month-card h2 button:is(:hover, :focus-visible) { background: #480000; }
+  #supplements-calendar-workspace .loja-month-days { font-size: 12px; }
+  #supplements-calendar-workspace .loja-month-days button { border-radius: 0; }
+  @media (min-width: 761px) and (max-height: 600px) {
+    #loja-annual-grid :is(.loja-core, .loja-core-tools) { gap: 5px; }
+    #loja-annual-grid .loja-core { padding-block: 4px; }
+    #loja-annual-grid .loja-core-tools button { min-height: 26px; }
+    #loja-annual-grid .loja-reactor-wrap { width: min(148px, 100%, 24dvh); }
+    #supplements-calendar-workspace .loja-month-card h2 button { padding-block: 2px; }
+    #supplements-calendar-workspace .loja-month-days { font-size: clamp(8px, 2dvh, 12px); }
+  }
+  @media (max-width: 760px) {
+    #supplements-calendar-workspace:not([hidden]) { height: auto; min-height: 100dvh; }
+    #loja-annual-grid { height: auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+    #loja-annual-grid .loja-core { grid-row: 1; padding-inline: max(12px, calc((100% - 250px) / 2)); }
+    #loja-annual-grid .loja-reactor-wrap { width: 100px; }
+    #loja-annual-grid .loja-month-card { min-height: 130px; padding-inline: 4px; }
+    #supplements-calendar-workspace .loja-month-days { font-size: 11px; }
+  }
+  .loja-center-status { color: #fff; background: #050505; border: 1px solid #480000; border-radius: 999px; padding: 2px 7px; font-size: 10px; line-height: 1.2; text-align: center; }
+  .loja-center-status::first-letter { color: #38bdf8; }
+  #supplements-calendar-workspace .loja-product { display: block; }
+  #supplements-calendar-workspace .loja-product-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 7px; }
+  #supplements-calendar-workspace .loja-product-row strong { min-width: 0; flex: 1; color: #fff; font-size: 13px; overflow-wrap: anywhere; }
+  #supplements-calendar-workspace .loja-product-actions { display: flex; flex-wrap: nowrap; flex: none; gap: 4px; white-space: nowrap; }
+  .loja-product-date { background: #480000; color: #fff; border: 1px solid #ff1e1e; border-radius: 4px; padding: 1px 5px; font-size: 11px; white-space: nowrap; }
+  #supplements-calendar-workspace .loja-product-note { margin: 4px 0 0; color: #eee; font-size: 11px; opacity: .75; }
+  #supplements-calendar-workspace [data-event-action] { min-height: 24px; padding: 2px 6px; font-size: 11px; }
+
+.loja-data-tools { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+#loja-annual-grid .loja-data-tools button { min-height: 28px; padding: 3px 2px; font-size: 11px; }
+#loja-open-notes { grid-column: 1 / -1; }
+#loja-calendar-feedback { position: relative; z-index: 2; }
+#jarvis-loja-files { max-height: 120px; overflow: auto; margin: 0; padding-inline-start: 20px; }
+#loja-files-status { margin: 0; overflow-wrap: anywhere; }
+@media (max-height: 620px) and (min-width: 761px) {
+  #loja-annual-grid .loja-reactor-wrap { width: min(148px, 22dvh); }
+}
+@media (max-height: 440px) and (min-width: 761px) {
+  #supplements-calendar-workspace { height: auto; min-height: 440px; }
+  #loja-annual-grid .loja-month-card { min-height: 110px; }
+}

@@ -1,0 +1,1147 @@
+(() => {
+  'use strict';
+
+  const NOTEPAD_KEY = 'jarvis_loja_notepad_v1';
+  const CALENDAR_KEY = 'jarvis_supplements_calendar_v1';
+  const FILES_KEY = 'jarvis_loja_files_v1';
+  const EXCLUDED_KEY = 'jarvis_loja_notepad_exclusions_v1';
+  const FILE_HEADING = /^--- Arquivo assimilado: (.+) ---$/u;
+  const NOTEPAD_SOURCE = 'notepad';
+  const legacyMonthPrefix = /^\d{2}\/\d{4}\s*-\s*/;
+  const fileSource = name => 'file:' + nameKey(name);
+  const LEGACY_MONTHLY = /Validade mensal \(MM\/AA\)(?:\s*—\s*girar\/vender até o último dia do mês)?/gi;
+  const hasLegacyMonthly = text => /Validade mensal \(MM\/AA\)/i.test(text);
+  const cleanNote = text => (text || '').replace(LEGACY_MONTHLY, '').split(' · ').map(part => part.trim()).filter(Boolean).join(' · ');
+  const months = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto',
+    'setembro', 'outubro', 'novembro', 'dezembro'];
+  const portugueseMonth = months.join('|').replace('ç', '[çc]');
+  const monthNumber = word => months.indexOf(word.toLowerCase().replace(/^marco$/, 'março')) + 1;
+  const completeDate = /(?<![\p{L}\d/])(?:dia\s+)?(?<day>\d{1,2})\/(?<numericMonth>\d{1,2})\/(?<year>\d{4}|\d{2})(?![\p{L}\d/])/iu;
+  const dayAndMonth = new RegExp(
+    String.raw`(?<![\p{L}\d/])(?:dia\s+)?(?<day>\d{1,2})(?:\/(?<numericMonth>0?[1-9]|1[0-2])|-(?<dashedMonth>0?[1-9]|1[0-2])|\s+de\s+(?<wordMonth>${portugueseMonth})(?:\s+de\s+(?<wordYear>\d{4}))?)(?![\p{L}\d/]|-\d)`, 'iu');
+  const monthlyDate = /(?<![\p{L}\d/])(?<expiryMonth>0?[1-9]|1[0-2])\/(?<expiryYear>20(?:2[4-9]|[3-9]\d)|2[4-9]|[3-9]\d)(?![\p{L}\d/])/u;
+  const findDate = line => completeDate.exec(line) || dayAndMonth.exec(line) || monthlyDate.exec(line);
+  const cleanLine = line => line.replace(/&#x20;|&nbsp;/gi, ' ')
+    .replace(/[\u00AD\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/gu, '').trim();
+  const monthHeading = new RegExp(
+    String.raw`^(?:m[eê]s\s+(?<number>0?[1-9]|1[0-2])|(?:m[eê]s\s+)?(?<word>${portugueseMonth}))(?:(?:\s+de\s+|\s*[/–—-]\s*|\s+)(?<year>\d{4}))?$`, 'iu');
+  const rulePattern = /^(?:todos\s+(?:os\s+(?:produtos|itens)\s+)?d[eo]\s+dia\b|(?:observa[çc][ãa]o|observa[çc][õo]es|regras?|obs\.?)(?:\s|:|$))/iu;
+  const monthName = new Intl.DateTimeFormat('pt-BR', { month: 'long' });
+  const monthTitle = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' });
+  const joinList = new Intl.ListFormat('pt-BR');
+  const byId = id => document.getElementById(id);
+  const pad = number => String(number).padStart(2, '0');
+  const dateKey = date => [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+  const shortDate = date => date.slice(8, 10) + '/' + date.slice(5, 7);
+  const nameKey = text => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
+  const eventKey = ({ product, date }) => date + '::' + nameKey(product);
+  const cleanEdge = text => text.replace(/^[\s•:;–—-]+|[\s•:;–—-]+$/gu, '');
+  const normalizeDate = (year, month, day) => {
+    if (![year, month, day].every(Number.isInteger) || year < 1000 || year > 9999 || month < 1 || month > 12 || day < 1 ||
+        day > new Date(year, month, 0).getDate()) return null;
+    return year + '-' + pad(month) + '-' + pad(day);
+  };
+
+  function cleanProduct(product) {
+    return cleanEdge(product.replace(legacyMonthPrefix, '').replace(completeDate, '').replace(/\(\s*\)|\[\s*\]/g, '').trim()) || product;
+  }
+
+  function legacyImport(event) {
+    return event.source === 'notepad' && (
+      [event.product, event.note, event.promoNote].some(hasLegacyMonthly) ||
+      (event.date.endsWith('-31') && (completeDate.test(event.product) || completeDate.test(event.note || '')))
+    );
+  }
+
+  function repairImportedEvent(event, incoming) {
+    if (!legacyImport(event)) return event;
+    const product = cleanProduct(cleanNote(event.product));
+    const note = cleanNote(event.note);
+    const explicit = completeDate.exec(event.product) || (event.date.endsWith('-31') && completeDate.exec(note));
+    const fromText = explicit && resolveDate(explicit, new Date());
+    const exact = fromText && incoming.get(eventKey({ product, date: fromText }));
+    const original = incoming.get(eventKey({ product, date: event.date }));
+    // A single exact-date entry in the same month can replace a legacy month-end entry.
+    const sameMonth = [...incoming.values()].filter(entry => !entry.monthlyValidity &&
+      entry.date.startsWith(event.date.slice(0, 7)) && nameKey(entry.product) === nameKey(product));
+    const replacement = exact || original || (sameMonth.length === 1 ? sameMonth[0] : null);
+    const date = replacement?.date || fromText || event.date;
+    const noteWithoutRepeatedDate = explicit && note === explicit[0] ? '' : note;
+    return {
+      ...event,
+      product: replacement?.product || product,
+      date,
+      note: replacement?.note || noteWithoutRepeatedDate,
+      promoNote: replacement?.promoNote || cleanNote(event.promoNote),
+      monthlyValidity: replacement?.monthlyValidity ?? (date === event.date &&
+        (event.monthlyValidity || [event.product, event.note, event.promoNote].some(hasLegacyMonthly)))
+    };
+  }
+
+  function loadList(key) {
+    try {
+      const value = JSON.parse(localStorage.getItem(key));
+      return Array.isArray(value) ? value : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function trailingNote(text) {
+    if (!text.endsWith(')')) return null;
+    let depth = 0;
+    for (let i = text.length - 1; i >= 0; i--) {
+      if (text[i] === ')') depth++;
+      else if (text[i] === '(' && --depth === 0) {
+        const product = text.slice(0, i).trim(), note = text.slice(i + 1, -1).trim();
+        return product && note ? { product, note } : null;
+      }
+    }
+    return null;
+  }
+
+  function yearFor(month, now) {
+    return now.getFullYear() + Number(month < now.getMonth() + 1);
+  }
+
+  function resolveDate(match, now, context) {
+    const { expiryMonth, expiryYear, day, numericMonth, year, dashedMonth, wordMonth, wordYear } = match.groups;
+    if (expiryMonth) {
+      const month = Number(expiryMonth);
+      const fullYear = Number(expiryYear) + (expiryYear.length === 2 ? 2000 : 0);
+      const lastDay = new Date(fullYear, month, 0).getDate();
+      return normalizeDate(fullYear, month, lastDay);
+    }
+    const month = wordMonth ? monthNumber(wordMonth) : Number(numericMonth || dashedMonth);
+    const fallbackYear = context?.month === month ? context.year : yearFor(month, now);
+    const fullYear = year?.length === 2 ? 2000 + Number(year) : Number(year || wordYear) || fallbackYear;
+    return normalizeDate(fullYear, month, Number(day));
+  }
+
+  function readNotepad(raw, now = new Date()) {
+    const entries = new Map(), rules = new Map();
+    let activeDate = null, context = null, monthlyValidity = false, skipped = 0;
+    for (const rawLine of String(raw ?? '').split(/\r\n?|\n/)) {
+      const line = cleanLine(rawLine.replace(LEGACY_MONTHLY, '')).replace(/^#{1,6}\s+|^(?:[-*+]\s+|\d+[.)]\s+)/u, '').trim();
+      if (!/[\p{L}\p{N}].*[\p{L}\p{N}]/u.test(line)) continue;
+      if (/^--- Arquivo assimilado: .* ---$/.test(line)) {
+        activeDate = context = null;
+        continue;
+      }
+
+      const heading = monthHeading.exec(cleanEdge(line));
+      if (heading) {
+        const { number, word, year } = heading.groups;
+        const month = number ? Number(number) : monthNumber(word);
+        context = { month, year: Number(year) || yearFor(month, now) };
+        activeDate = null;
+        continue;
+      }
+
+      if (rulePattern.test(line)) {
+        const written = findDate(line);
+        const namedDay = /\bdia\s+(\d{1,2})(?!\d)/iu.exec(line)?.[1];
+        const date = written ? resolveDate(written, now, context)
+          : namedDay ? context && normalizeDate(context.year, context.month, Number(namedDay)) : activeDate;
+        const note = /^regra\b/iu.test(line) ? line.replace(/^regra[^:]*:\s*/iu, '').trim() : line;
+        if (date && note) rules.set(date, note);
+        else if (cleanEdge(line).length > 0 && !/^(?:observa[çc][ãa]o|observa[çc][õo]es|obs\.?|regras?)$/iu.test(cleanEdge(line))) skipped++;
+        activeDate = null;
+        continue;
+      }
+
+      let match = findDate(line);
+      let stalePrefix = null;
+      if (match?.index === 0 && match.groups.year && match.groups.day === '31') {
+        const suffix = line.slice(match[0].length);
+        const exact = completeDate.exec(suffix);
+        const staleDate = resolveDate(match, now, context);
+        const exactDate = exact && resolveDate(exact, now, context);
+        if (staleDate && exactDate && exactDate !== staleDate && exactDate.slice(0, 7) === staleDate.slice(0, 7) &&
+            /^[\s)\]]*$/.test(suffix.slice(exact.index + exact[0].length))) {
+          stalePrefix = match;
+          exact.index += match[0].length;
+          match = exact;
+        }
+      }
+      const dayHeading = !match && /^(?:dia\s+)?(\d{1,2})(?:\s*[:–—-]\s*(.*))?\s*$/iu.exec(line);
+      let product = line, note = '';
+      if (match || dayHeading) {
+        monthlyValidity = Boolean(match?.groups.expiryMonth);
+        activeDate = match ? resolveDate(match, now, context)
+          : context && normalizeDate(context.year, context.month, Number(dayHeading[1]));
+        if (!activeDate) { skipped++; continue; }
+        context = { year: Number(activeDate.slice(0, 4)), month: Number(activeDate.slice(5, 7)) };
+        if (match) {
+          let before = cleanEdge(line.slice(stalePrefix?.[0].length || 0, match.index));
+          const leadingMonth = monthlyDate.exec(before);
+          if (match.groups.year && leadingMonth?.index === 0) before = cleanEdge(before.slice(leadingMonth[0].length));
+          if (monthlyValidity && /^(?:validade|vencimento|m[eê]s(?:\/ano)?)$/iu.test(before)) before = '';
+          let after = cleanEdge(line.slice(match.index + match[0].length));
+          if (before.endsWith('(') && after.startsWith(')')) {
+            before = cleanEdge(before.slice(0, -1));
+            after = cleanEdge(after.slice(1));
+          }
+          product = before || after;
+          note = before ? after : '';
+        } else {
+          product = dayHeading[2] || '';
+        }
+        if (!product) continue;
+      }
+      if (!activeDate || !/\p{L}/u.test(product)) { skipped++; continue; }
+      const detail = trailingNote(product);
+      if (detail) {
+        product = detail.product;
+        note = [detail.note, note].filter(Boolean).join(' · ');
+      }
+      product = product.replace(legacyMonthPrefix, '').trim();
+      if (!product) continue;
+      const entry = { product, date: activeDate, note, monthlyValidity, status: 'scheduled', source: 'notepad' };
+      const key = eventKey(entry), duplicate = entries.get(key);
+      if (!duplicate) entries.set(key, entry);
+      else {
+        duplicate.monthlyValidity ||= monthlyValidity;
+        if (!duplicate.note && note) duplicate.note = note;
+      }
+    }
+    return { entries, rules, skipped };
+  }
+
+  function pruneLegacyEvents() {
+    const stored = loadList(CALENDAR_KEY);
+    const valid = stored.filter(event => typeof event?.product === 'string' &&
+      !/&#x20;/i.test(event.product) && cleanLine(event.product));
+    const cleanEvents = new Map(valid.filter(event => !legacyMonthPrefix.test(event.product))
+      .map(event => [eventKey(event), event]));
+    const remaining = valid.filter(event => {
+      if (!legacyMonthPrefix.test(event.product)) return true;
+      const product = event.product.replace(legacyMonthPrefix, '').trim();
+      const clean = cleanEvents.get(eventKey({ product, date: event.date }));
+      if (!clean) return true;
+      if (event.status === 'promotion') clean.status = 'promotion';
+      clean.monthlyValidity ??= event.monthlyValidity;
+      for (const field of ['note', 'promoNote']) {
+        if (!clean[field] && event[field]) clean[field] = event[field];
+      }
+      if (Array.isArray(clean.sourceFiles) || Array.isArray(event.sourceFiles)) {
+        clean.sourceFiles = [...new Set([...(clean.sourceFiles || []), ...(event.sourceFiles || [])])];
+      }
+      return false;
+    });
+    if (remaining.length !== stored.length) localStorage.setItem(CALENDAR_KEY, JSON.stringify(remaining));
+    return remaining;
+  }
+
+  function initialMonth(items, now = new Date()) {
+    const year = now.getFullYear();
+    if (items.some(event => event.date.startsWith(year + '-'))) return now;
+    const firstFuture = items.reduce((first, event) =>
+      Number(event.date.slice(0, 4)) > year && (!first || event.date < first) ? event.date : first, '');
+    if (!firstFuture) return now;
+    const [nextYear, nextMonth] = firstFuture.split('-').map(Number);
+    return new Date(nextYear, nextMonth - 1, 1);
+  }
+
+  function notepadSections(raw) {
+    const sections = [{ heading: '', lines: [] }];
+    for (const line of String(raw ?? '').split(/\r\n?|\n/)) {
+      const heading = FILE_HEADING.exec(line.trim());
+      if (heading) sections.push({ heading: line, name: heading[1], lines: [] });
+      else sections.at(-1).lines.push(line);
+    }
+    return sections;
+  }
+
+  function readSources(raw, sourceFile) {
+    const sources = new Map();
+    const sections = sourceFile ? [{ name: sourceFile, lines: [raw] }] : notepadSections(raw);
+    let skipped = 0;
+    for (const { name, lines } of sections) {
+      const source = name ? fileSource(name) : NOTEPAD_SOURCE;
+      const parsed = readNotepad(lines.join('\n'));
+      if (!sources.has(source)) sources.set(source, new Map());
+      const entries = sources.get(source);
+      for (const [key, entry] of parsed.entries) {
+        entries.set(key, {
+          ...entry,
+          promoNote: cleanNote(parsed.rules.get(entry.date))
+        });
+      }
+      skipped += parsed.skipped;
+    }
+    return { sources, skipped };
+  }
+
+  let events = pruneLegacyEvents();
+  let month = initialMonth(events);
+  let selectedDate = null;
+  let radarSpeech = '';
+  const noteField = byId('jarvis-loja-notepad');
+  const form = byId('loja-event-form');
+  const feedback = byId('loja-calendar-feedback');
+  const list = byId('loja-event-list');
+  const workspace = byId('supplements-calendar-workspace');
+  const calendar = byId('loja-annual-grid');
+  const circuitCanvas = byId('loja-circuit-canvas');
+  const circuitContext = circuitCanvas.getContext('2d');
+  const reactor = calendar.querySelector('.loja-reactor-wrap');
+  const core = calendar.querySelector('.loja-core');
+  const monthBlocks = [byId('loja-months-first'), byId('loja-months-second')];
+  const attachmentInput = byId('jarvis-loja-file-input');
+  const attachmentButton = byId('btn-jarvis-loja-upload');
+  const attachmentStatus = byId('loja-files-status');
+  const attachmentList = byId('jarvis-loja-files');
+  function saveEvents() {
+    localStorage.setItem(CALENDAR_KEY, JSON.stringify(events));
+    render();
+  }
+
+  function migrateSources(raw) {
+    const { sources } = readSources(raw);
+    let changed = false;
+    for (const event of events) {
+      if (event.source !== 'notepad' || Array.isArray(event.sourceFiles)) continue;
+      const key = eventKey(event);
+      event.sourceFiles = [...sources].filter(([, entries]) => entries.has(key)).map(([source]) => source);
+      if (!event.sourceFiles.length) {
+        event.sourceFiles.push(event.sourceFile ? fileSource(event.sourceFile) : NOTEPAD_SOURCE);
+      }
+      changed = true;
+    }
+    if (changed) localStorage.setItem(CALENDAR_KEY, JSON.stringify(events));
+  }
+
+  window.jarvisParseLojaNotepad = (raw, { appendMode = false, sourceFile, repairLegacy = false } = {}) => {
+    const { sources, skipped } = readSources(raw, sourceFile);
+    const incoming = new Map();
+    for (const [source, entries] of sources) {
+      for (const [key, entry] of entries) {
+        if (!incoming.has(key)) incoming.set(key, { ...entry, sourceFiles: [] });
+        incoming.get(key).sourceFiles.push(source);
+      }
+    }
+    const excluded = loadList(EXCLUDED_KEY).map(key => key.replace(/^(\d{4}-\d{2}-\d{2})\|/, '$1::'));
+    const suppressed = new Set(sourceFile || appendMode || repairLegacy ? excluded : excluded.filter(key => incoming.has(key)));
+    if (suppressed.size !== excluded.length) localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...suppressed]));
+
+    events = loadList(CALENDAR_KEY);
+    migrateSources(localStorage.getItem(NOTEPAD_KEY) || '');
+    const existing = new Map();
+    for (const event of events) {
+      const repaired = repairLegacy ? repairImportedEvent(event, incoming) : event;
+      const key = eventKey(repaired), duplicate = existing.get(key);
+      if (!duplicate) existing.set(key, repaired);
+      else if (repairLegacy) {
+        const preferred = repaired.source === 'manual' ? repaired : duplicate;
+        existing.set(key, {
+          ...preferred,
+          status: duplicate.status === 'promotion' || repaired.status === 'promotion' ? 'promotion' : preferred.status,
+          sourceFiles: [...new Set([...(duplicate.sourceFiles || []), ...(repaired.sourceFiles || [])])]
+        });
+      } else existing.set(key, repaired);
+    }
+    const targetSource = sourceFile ? fileSource(sourceFile) : null;
+    const keepsSource = source => targetSource ? source !== targetSource : appendMode;
+    let addedCount = 0, keptCount = 0, updated = 0, removedCount = 0, focusDate;
+    const next = new Map();
+    for (const [key, event] of existing) {
+      const retained = (event.sourceFiles || []).filter(keepsSource);
+      if (event.source !== 'notepad' || retained.length || (repairLegacy && !incoming.has(key))) {
+        next.set(key, { ...event, sourceFiles: retained.length ? retained : event.sourceFiles });
+      }
+      else if (!incoming.has(key) || suppressed.has(key)) removedCount++;
+    }
+    for (const [key, entry] of incoming) {
+      if (suppressed.has(key)) continue;
+      focusDate ??= entry.date;
+      const previous = existing.get(key);
+      const sourceFiles = [...new Set([...(next.get(key)?.sourceFiles || []), ...entry.sourceFiles])];
+      if (previous) {
+        keptCount++;
+        const event = previous.source === 'notepad'
+          ? { ...previous, note: entry.note || (repairLegacy ? previous.note : ''),
+              promoNote: entry.promoNote || (repairLegacy ? previous.promoNote : ''), monthlyValidity: entry.monthlyValidity, sourceFiles }
+          : { ...previous, sourceFiles };
+        if (event.note !== previous.note || event.promoNote !== previous.promoNote) updated++;
+        next.set(key, event);
+      } else {
+        next.set(key, { id: crypto.randomUUID(), ...entry });
+        addedCount++;
+      }
+    }
+    if (repairLegacy) {
+      month = initialMonth([...next.values()]);
+    } else if (focusDate) {
+      const [year, m] = focusDate.split('-').map(Number);
+      month = new Date(year, m - 1, 1);
+      selectedDate = null;
+    }
+    events = [...next.values()];
+    saveEvents();
+    const message = '✅ Sincronizado: ' + addedCount + ' novo(s) produto(s) adicionado(s) (' +
+      keptCount + ' já existentes mantidos).' + (removedCount ? ' ' + removedCount + ' removido(s).' : '');
+    byId('loja-notepad-status').textContent = message;
+    return { addedCount, keptCount, imported: addedCount, matched: addedCount + keptCount, removedCount, updated, skipped,
+      excluded: [...incoming.keys()].filter(key => suppressed.has(key)).length, message };
+  };
+
+  function syncNotepad() {
+    window.jarvisParseLojaNotepad(noteField.value);
+  }
+
+  const sorted = (a, b) => a.date.localeCompare(b.date) || a.product.localeCompare(b.product, 'pt-BR');
+
+  function radar(now) {
+    const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const prefix = dateKey(nextMonth).slice(0, 7);
+    const upcoming = events.filter(event => event.date.startsWith(prefix)).sort(sorted);
+    const label = monthTitle.format(nextMonth);
+    const dates = new Set(upcoming.map(event => event.date));
+    byId('loja-open-radar').textContent = '🔔 Radar (' + upcoming.length + ')';
+    byId('loja-radar-title').textContent = 'Radar antecipado · ' + label;
+    byId('loja-center-status').textContent = '● RADAR ATIVO · MÊS ALVO: ' + monthName.format(nextMonth).toLocaleUpperCase('pt-BR');
+    byId('loja-radar-message').textContent = upcoming.length
+      ? upcoming.length + ' produto(s) agendado(s) em ' + dates.size + ' data(s).'
+      : 'Nenhum produto agendado para ' + label + '.';
+    byId('loja-radar-list').replaceChildren(...upcoming.map(event => renderEvent(event)));
+    radarSpeech = upcoming.length ? 'Aviso antecipado para ' + label + '. ' +
+      joinList.format(upcoming.map(event => cleanProduct(event.product) + ', ' + shortDate(event.date))) +
+      '. Organize as promoções na loja!' : '';
+    byId('loja-radar-speak').disabled = !radarSpeech || !('speechSynthesis' in window) ||
+      !('SpeechSynthesisUtterance' in window);
+  }
+
+  const reactorSvg = reactor.querySelector('.hud-radar-svg');
+  const reactorButton = reactor.querySelector('.insignia');
+  const ringSpeeds = [
+    ['.hud-spin-slow', .0054], ['.hud-spin-reverse', -.009], ['.hud-spin-fast', .0147]
+  ];
+  const reactorRings = ringSpeeds.flatMap(([selector, speed]) =>
+    Array.from(reactorSvg.querySelectorAll(selector), ring => ({ ring, speed })));
+  for (const { ring } of reactorRings) {
+    ring.style.animation = 'none';
+    ring.style.transformBox = 'view-box';
+    ring.style.transformOrigin = '50% 50%';
+  }
+  reactorSvg.style.transformBox = 'view-box';
+  reactorSvg.style.transformOrigin = '50% 50%';
+  reactorButton.style.transform = 'none';
+  let layoutDirty = true;
+  let wasVisible = false;
+  let circuits = [];
+  let busPath = new Path2D(), branchPath = new Path2D();
+
+  function layoutCircuits() {
+    const bounds = workspace.getBoundingClientRect();
+    const center = core.getBoundingClientRect();
+    const [left, right] = monthBlocks.map(block => block.getBoundingClientRect());
+    busPath = new Path2D();
+    branchPath = new Path2D();
+    circuits = [];
+    if (left.right > center.left || right.left < center.right) return;
+
+    function addCircuit(path, points, color, offset, pulses) {
+      const relative = points.map(([x, y]) => [x - bounds.left, y - bounds.top]);
+      const segments = [];
+      let length = 0;
+      path.moveTo(...relative[0]);
+      for (let i = 1; i < relative.length; i++) {
+        const [x, y] = relative[i - 1];
+        const [nextX, nextY] = relative[i];
+        const dx = nextX - x, dy = nextY - y;
+        const size = Math.hypot(dx, dy);
+        if (!size) continue;
+        path.lineTo(nextX, nextY);
+        segments.push({ x, y, dx, dy, length: size });
+        length += size;
+      }
+      if (length) circuits.push({ segments, length, color, offset, pulses });
+    }
+
+    const bend = Math.min(18, center.height * .09);
+    monthBlocks.forEach((block, side) => {
+      const direction = side === 0 ? -1 : 1;
+      const busX = side === 0 ? center.left - 7 : center.right + 7;
+      const top = center.top + 5, bottom = center.bottom - 5;
+      addCircuit(busPath, [
+        [busX - direction * bend, top], [busX, top + bend],
+        [busX, bottom - bend], [busX - direction * bend, bottom]
+      ], '#38BDF8', side * .36, 2);
+
+      Array.from(block.children).forEach((card, index) => {
+        const rect = card.getBoundingClientRect();
+        const rowStart = Math.floor(index / 2) * 2;
+        const near = (side === 0 ? block.children[rowStart + 1] : block.children[rowStart]).getBoundingClientRect();
+        const nearEdge = side === 0 ? near.right : near.left;
+        const terminal = rect.left + rect.width / 2;
+        // Route under the month header, with staggered exits from each bus.
+        const lane = rect.top + 2 + (index % 2) * 7;
+        const startY = Math.min(bottom - bend, Math.max(top + bend, lane + 20));
+        const elbowX = nearEdge + direction * Math.abs(startY - lane);
+        addCircuit(branchPath, [
+          [busX, startY], [nearEdge, startY], [elbowX, lane],
+          [terminal, lane], [terminal, rect.top + 21]
+        ], '#FF1E1E', (side * 6 + index) * .13, 1);
+      });
+    });
+  }
+
+  function pointOnCircuit(circuit, distance) {
+    for (const segment of circuit.segments) {
+      if (distance <= segment.length) {
+        const ratio = distance / segment.length;
+        return [segment.x + segment.dx * ratio, segment.y + segment.dy * ratio];
+      }
+      distance -= segment.length;
+    }
+    return null;
+  }
+
+  function drawPulse(circuit, distance) {
+    const ctx = circuitContext;
+    const head = pointOnCircuit(circuit, distance);
+    const tail = pointOnCircuit(circuit, Math.max(0, distance - 42));
+    if (!head || !tail) return;
+    const gradient = ctx.createLinearGradient(...tail, ...head);
+    gradient.addColorStop(0, circuit.color + '00');
+    gradient.addColorStop(1, circuit.color);
+    ctx.strokeStyle = gradient;
+    ctx.lineWidth = circuit.pulses === 2 ? 3 : 2;
+    ctx.beginPath();
+    ctx.moveTo(...tail);
+    let pivot = 0;
+    for (const segment of circuit.segments) {
+      pivot += segment.length;
+      if (pivot > Math.max(0, distance - 42) && pivot < distance) {
+        ctx.lineTo(segment.x + segment.dx, segment.y + segment.dy);
+      }
+    }
+    ctx.lineTo(...head);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(...head, circuit.pulses === 2 ? 3.5 : 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function paintCircuits(now) {
+    const ctx = circuitContext;
+    ctx.clearRect(0, 0, circuitCanvas.width, circuitCanvas.height);
+    ctx.lineJoin = ctx.lineCap = 'round';
+    ctx.lineWidth = 1.4;
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(180, 20, 20, 0.45)';
+    ctx.stroke(branchPath);
+    ctx.shadowColor = '#38BDF8';
+    ctx.shadowBlur = 8;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#38BDF8';
+    ctx.stroke(busPath);
+    ctx.shadowBlur = 14;
+    for (const circuit of circuits) {
+      ctx.shadowColor = circuit.color;
+      ctx.fillStyle = circuit.pulses === 2 ? '#fff' : circuit.color;
+      const progress = (now * 0.00016 + circuit.offset) % 1;
+      drawPulse(circuit, progress * circuit.length);
+      if (circuit.pulses === 2) drawPulse(circuit, ((progress + .5) % 1) * circuit.length);
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  function tick(now) {
+    requestAnimationFrame(tick);
+    if (document.hidden || workspace.hidden || !workspace.offsetWidth || !workspace.offsetHeight) {
+      wasVisible = false;
+      return;
+    }
+
+    const resized = circuitCanvas.width !== workspace.offsetWidth || circuitCanvas.height !== workspace.offsetHeight;
+    if (resized) {
+      circuitCanvas.width = workspace.offsetWidth;
+      circuitCanvas.height = workspace.offsetHeight;
+    }
+    if (circuitContext && (resized || layoutDirty || !wasVisible)) layoutCircuits();
+    const angle = (now * 0.008) % 360;
+    reactorSvg.style.transform = 'rotate(' + angle + 'deg)';
+    for (const { ring, speed } of reactorRings) {
+      ring.style.transform = 'rotate(' + ((now * speed) % 360) + 'deg)';
+    }
+    if (circuitContext) paintCircuits(now);
+    layoutDirty = false;
+    wasVisible = true;
+  }
+
+  const circuitObserver = new ResizeObserver(() => { layoutDirty = true; });
+  circuitObserver.observe(calendar);
+  circuitObserver.observe(reactor);
+  reactorButton.addEventListener('click', () => byId('loja-open-radar').click());
+  requestAnimationFrame(tick);
+
+  function renderMonth(year, index, counts, today) {
+    const first = new Date(year, index, 1);
+    const totalDays = new Date(year, index + 1, 0).getDate();
+    const card = document.createElement('section');
+    card.className = 'loja-month-card';
+    const heading = document.createElement('h2');
+    const title = document.createElement('button');
+    title.type = 'button';
+    title.dataset.month = index;
+    title.textContent = monthName.format(first);
+    title.setAttribute('aria-haspopup', 'dialog');
+    heading.append(title);
+    const days = document.createElement('div');
+    days.className = 'loja-month-days';
+    for (const label of ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb']) {
+      const weekday = document.createElement('span');
+      weekday.textContent = label[0];
+      weekday.className = 'loja-weekday';
+      weekday.setAttribute('aria-hidden', 'true');
+      days.append(weekday);
+    }
+    const prefix = dateKey(first).slice(0, 7);
+    for (let day = 1; day <= totalDays; day++) {
+      const key = prefix + '-' + pad(day);
+      const count = counts.get(key);
+      const cell = document.createElement(count ? 'button' : 'span');
+      cell.textContent = day;
+      if (day === 1) cell.style.gridColumnStart = first.getDay() + 1;
+      if (key === today) cell.setAttribute('aria-current', 'date');
+      if (count) {
+        cell.type = 'button';
+        cell.className = 'has-products';
+        cell.dataset.date = key;
+        cell.setAttribute('aria-haspopup', 'dialog');
+        cell.setAttribute('aria-label', shortDate(key) + ' · ' + count + (count === 1 ? ' produto' : ' produtos'));
+        const badge = document.createElement('span');
+        badge.className = 'loja-day-count';
+        badge.textContent = count;
+        badge.setAttribute('aria-hidden', 'true');
+        cell.append(badge);
+      }
+      days.append(cell);
+    }
+    card.classList.toggle('has-products', Boolean(days.querySelector('.has-products')));
+    card.append(heading, days);
+    return card;
+  }
+
+  function render() {
+    const now = new Date();
+    radar(now);
+    const year = month.getFullYear(), yearPrefix = year + '-';
+    byId('loja-year').textContent = year;
+    byId('loja-year-prev').disabled = year <= 1000;
+    byId('loja-year-next').disabled = year >= 9999;
+    const counts = new Map();
+    for (const event of events) {
+      if (event.date.startsWith(yearPrefix)) counts.set(event.date, (counts.get(event.date) || 0) + 1);
+    }
+    const today = dateKey(now);
+    const cards = months.map((_, index) => renderMonth(year, index, counts, today));
+    monthBlocks[0].replaceChildren(...cards.slice(0, 6));
+    monthBlocks[1].replaceChildren(...cards.slice(6));
+    layoutDirty = true;
+    renderProducts();
+  }
+
+  function monthProducts() {
+    const monthKey = dateKey(month).slice(0, 7);
+    return events.filter(event => (selectedDate ? event.date === selectedDate : event.date.startsWith(monthKey))).sort(sorted);
+  }
+
+  function renderProducts() {
+    const visible = monthProducts();
+    byId('loja-list-title').textContent = selectedDate ? 'Produtos do dia ' + shortDate(selectedDate) :
+      'Produtos do mês · ' + monthTitle.format(month);
+    byId('loja-clear-day').hidden = !selectedDate;
+    list.replaceChildren(...visible.map(renderEvent));
+    const empty = byId('loja-event-empty');
+    empty.hidden = visible.length > 0;
+  }
+
+  function renderEvent(event) {
+    const item = document.createElement('li');
+    const heading = document.createElement('strong'), date = document.createElement('time');
+    heading.textContent = cleanProduct(event.product);
+    date.className = 'loja-product-date';
+    date.dateTime = event.date;
+    date.textContent = shortDate(event.date);
+    item.className = 'loja-product';
+    const row = document.createElement('div');
+    row.className = 'loja-product-row';
+    row.append(date, heading);
+    item.append(row);
+    const notes = [...new Set([cleanNote(event.note), cleanNote(event.promoNote)].filter(Boolean))];
+    if (event.monthlyValidity && !notes.length) notes.push('Validade mensal');
+    if (notes.length) {
+      const note = document.createElement('p');
+      note.className = 'loja-product-note';
+      note.textContent = notes.join(' · ');
+      item.append(note);
+    }
+    const actions = document.createElement('div');
+    const promote = document.createElement('button'), remove = document.createElement('button');
+    promote.type = remove.type = 'button';
+    actions.className = 'loja-product-actions';
+    promote.textContent = '✅ Promoção';
+    promote.setAttribute('aria-pressed', String(event.status === 'promotion'));
+    promote.dataset.eventAction = 'promotion';
+    remove.textContent = '🗑';
+    remove.title = 'Excluir produto';
+    remove.setAttribute('aria-label', 'Excluir ' + event.product + ' de ' + shortDate(event.date));
+    remove.dataset.eventAction = 'delete';
+    actions.dataset.eventId = event.id;
+    actions.append(promote, remove);
+    row.append(actions);
+    return item;
+  }
+
+  function splitColumns(line, delimiter) {
+    const columns = [];
+    let value = '', quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+      if (char === '"' && (quoted || !value.trim())) {
+        if (quoted && line[i + 1] === '"') {
+          value += '"';
+          i++;
+        } else {
+          quoted = !quoted;
+        }
+      } else if (char === delimiter && !quoted) {
+        columns.push(value.trim());
+        value = '';
+      } else {
+        value += char;
+      }
+    }
+    columns.push(value.trim());
+    return columns;
+  }
+
+  function normalizeFileRows(text) {
+    const cleanCell = value => value.trim().replace(/^(\*{1,2}|__|\x60)(.+)\1$/u, '$2').trim();
+    return text.replace(/^\uFEFF/, '').split(/\r\n?|\n/).map(rawLine => {
+      const line = cleanLine(rawLine).replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/u, '');
+      const plain = line.replace(/(\*{2}|__|\x60)(.+?)\1/gu, '$2');
+      for (const delimiter of ['\t', ';', '|', ',']) {
+        const fields = splitColumns(plain, delimiter).map(cleanCell).filter(Boolean);
+        const dateIndex = fields.findIndex(value => findDate(value)?.[0] === value);
+        if (fields.length < 2 || dateIndex < 0) continue;
+        const [date] = fields.splice(dateIndex, 1);
+        const [product, ...details] = fields;
+        const note = details.join(delimiter === ',' ? ', ' : ' · ');
+        return date + ' - ' + product + (note ? ' (' + note + ')' : '');
+      }
+      return cleanCell(plain);
+    }).join('\n');
+  }
+
+  function pdfPageLines(items) {
+    const lines = [];
+    for (const item of items) {
+      if (typeof item.str !== 'string' || !item.str.trim()) continue;
+      const [, , , , x, y] = item.transform;
+      const height = Math.abs(item.height || item.transform[3] || 8);
+      let row = lines.find(line => Math.abs(line.y - y) < Math.max(2, height * .22));
+      if (!row) {
+        row = { y, cells: [] };
+        lines.push(row);
+      }
+      row.cells.push({ x, end: x + item.width, height, text: item.str });
+    }
+    return lines.sort((a, b) => b.y - a.y).map(row => {
+      const cells = row.cells.sort((a, b) => a.x - b.x);
+      return cells.map((cell, index) => {
+        if (index === 0) return cell.text.trim();
+        const gap = cell.x - cells[index - 1].end;
+        return (gap > Math.max(9, cell.height * 1.1) ? '\t' : ' ') + cell.text.trim();
+      }).join('');
+    }).join('\n');
+  }
+
+  async function readLojaPdf(file) {
+    const pdfRoot = new URL('./vendor/pdfjs/', document.baseURI);
+    const pdfjs = await import(new URL('pdf.min.mjs', pdfRoot).href);
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', pdfRoot).href;
+    const task = pdfjs.getDocument({
+      data: new Uint8Array(await file.arrayBuffer()),
+      isEvalSupported: false,
+      disableFontFace: true,
+      useSystemFonts: false,
+      cMapUrl: new URL('cmaps/', pdfRoot).href,
+      cMapPacked: true,
+      standardFontDataUrl: new URL('standard_fonts/', pdfRoot).href,
+      wasmUrl: new URL('wasm/', pdfRoot).href,
+      iccUrl: new URL('iccs/', pdfRoot).href
+    });
+    try {
+      const pdf = await task.promise;
+      const pages = [];
+      for (let number = 1; number <= pdf.numPages; number++) {
+        const page = await pdf.getPage(number);
+        try {
+          pages.push(pdfPageLines((await page.getTextContent()).items));
+        } finally {
+          page.cleanup();
+        }
+      }
+      const text = pages.join('\n');
+      if (!text.trim()) throw new Error('PDF sem texto selecionável. Use um PDF com texto, CSV, TXT ou MD.');
+      return text;
+    } finally {
+      await task.destroy();
+    }
+  }
+
+  function renderFiles() {
+    const files = loadList(FILES_KEY);
+    attachmentList.replaceChildren(...files.map(file => {
+      const item = document.createElement('li');
+      item.textContent = '✅ ' + file.name + ' — ' + file.count +
+        (file.count === 1 ? ' produto/data assimilado' : ' produtos/datas assimilados');
+      return item;
+    }));
+    attachmentList.hidden = !files.length;
+  }
+  window.jarvisRefreshLojaFiles = renderFiles;
+
+  window.jarvisAssimilateLojaFile = async file => {
+    const format = /\.(pdf|csv|txt|md)$/i.exec(file?.name)?.[1].toLowerCase();
+    if (!format) throw new Error('Selecione um arquivo PDF, CSV, TXT ou MD.');
+    const name = file.name.replace(/[\r\n\u0000-\u001F]+/gu, ' ').trim();
+    const extractedText = normalizeFileRows(format === 'pdf' ? await readLojaPdf(file) : await file.text());
+    const { entries, rules, skipped } = readNotepad(extractedText);
+    const previousFiles = loadList(FILES_KEY);
+    const files = previousFiles.filter(item => fileSource(item.name) !== fileSource(name));
+    const known = files.length !== previousFiles.length;
+    if (!entries.size && (skipped || !known)) throw new Error('Nenhum produto com data válida foi encontrado.');
+    const sections = notepadSections(localStorage.getItem(NOTEPAD_KEY) || '');
+    const lines = [...entries.values()].map(item =>
+      (item.monthlyValidity ? item.date.slice(5, 7) : shortDate(item.date)) + '/' + item.date.slice(0, 4) +
+      ' - ' + item.product + (item.note ? ' (' + item.note + ')' : '')
+    );
+    const addedToNotepad = lines.length;
+    for (const [date, rule] of rules) {
+      lines.push('Regra ' + shortDate(date) + '/' + date.slice(0, 4) + ': ' + rule);
+    }
+    const result = window.jarvisParseLojaNotepad(extractedText, { appendMode: true, sourceFile: name });
+    const blocks = sections.filter(section => !section.name || fileSource(section.name) !== fileSource(name))
+      .map(section => [section.heading, ...section.lines].filter((line, i) => i || line).join('\n').trim())
+      .filter(Boolean);
+    blocks.push(['--- Arquivo assimilado: ' + name + ' ---', ...lines].join('\n'));
+    const next = blocks.join('\n\n');
+    localStorage.setItem(NOTEPAD_KEY, next);
+    noteField.value = next;
+    files.unshift({ name, count: result.matched });
+    localStorage.setItem(FILES_KEY, JSON.stringify(files));
+    renderFiles();
+    return { ...result, name, addedToNotepad };
+  };
+
+  attachmentButton.addEventListener('click', () => attachmentInput.click());
+  attachmentInput.addEventListener('change', async () => {
+    const files = Array.from(attachmentInput.files);
+    if (!files.length) return;
+    attachmentButton.disabled = true;
+    const summaries = [];
+    try {
+      for (const file of files) {
+        attachmentStatus.textContent = 'Lendo ' + file.name + '…';
+        try {
+          const result = await window.jarvisAssimilateLojaFile(file);
+          summaries.push(result.name + ' — ' + result.message);
+        } catch (error) {
+          summaries.push(file.name + ': ' + (error?.message || 'Não foi possível ler o arquivo.'));
+        }
+      }
+      attachmentStatus.textContent = summaries.join(' ');
+    } finally {
+      attachmentInput.value = '';
+      attachmentButton.disabled = false;
+    }
+  });
+
+  noteField.value = localStorage.getItem(NOTEPAD_KEY) || '';
+  migrateSources(noteField.value);
+  noteField.addEventListener('input', () => {
+    localStorage.setItem(NOTEPAD_KEY, noteField.value);
+  });
+  byId('loja-sync-notepad').addEventListener('click', syncNotepad);
+
+  function changeYear(delta) {
+    month = new Date(month.getFullYear() + delta, month.getMonth(), 1);
+    selectedDate = null;
+    render();
+  }
+
+  const productsDialog = byId('loja-products-dialog');
+  const addDialog = byId('loja-add-dialog');
+  const formFeedback = byId('loja-form-feedback');
+  let productTrigger;
+  function openProducts(trigger) {
+    productTrigger = trigger;
+    renderProducts();
+    productsDialog.showModal();
+  }
+
+  byId('loja-year-prev').addEventListener('click', () => changeYear(-1));
+  byId('loja-year-next').addEventListener('click', () => changeYear(1));
+  byId('loja-open-radar').addEventListener('click', () => {
+    radar(new Date());
+    byId('loja-radar-dialog').showModal();
+  });
+  byId('loja-open-add').addEventListener('click', () => {
+    const today = new Date();
+    byId('loja-event-date').value = selectedDate || dateKey(
+      month.getFullYear() === today.getFullYear() && month.getMonth() === today.getMonth() ? today :
+        new Date(month.getFullYear(), month.getMonth(), 1));
+    formFeedback.textContent = '';
+    addDialog.showModal();
+  });
+  byId('loja-open-products').addEventListener('click', event => {
+    selectedDate = null;
+    openProducts(event.currentTarget);
+  });
+  for (const button of byId('supplements-calendar-workspace').querySelectorAll('[data-loja-close]')) {
+    button.addEventListener('click', () => button.closest('dialog').close());
+  }
+  productsDialog.addEventListener('close', () => {
+    if (productTrigger?.isConnected) return;
+    const date = productTrigger?.dataset.date;
+    const replacement = date && calendar.querySelector('[data-date="' + date + '"]');
+    (replacement || byId('loja-open-products')).focus();
+  });
+  byId('loja-clear-day').addEventListener('click', () => {
+    selectedDate = null;
+    renderProducts();
+    byId('loja-list-title').focus();
+  });
+  calendar.addEventListener('click', event => {
+    const button = event.target.closest('[data-date],[data-month]');
+    if (!button) return;
+    selectedDate = button.dataset.date || null;
+    const index = selectedDate ? Number(selectedDate.slice(5, 7)) - 1 : Number(button.dataset.month);
+    month = new Date(month.getFullYear(), index, 1);
+    openProducts(button);
+  });
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const product = byId('loja-event-product').value.trim();
+    const date = byId('loja-event-date').value;
+    const [year, m, day] = date.split('-').map(Number);
+    if (!product || normalizeDate(year, m, day) !== date) {
+      formFeedback.textContent = 'Preencha o produto e uma data válida.';
+      return;
+    }
+    const entry = { product, date, note: byId('loja-event-note').value.trim(), status: 'scheduled', source: 'manual' };
+    events = loadList(CALENDAR_KEY);
+    if (events.some(item => eventKey(item) === eventKey(entry))) {
+      formFeedback.textContent = 'Esse produto já está agendado para ' + shortDate(date) + '.';
+      return;
+    }
+    events.push({ id: crypto.randomUUID(), ...entry });
+    month = new Date(year, m - 1, 1);
+    selectedDate = null;
+    form.reset();
+    addDialog.close();
+    saveEvents();
+    feedback.textContent = product + ' agendado para ' + shortDate(date) + '.';
+  });
+
+  function handleEventAction(click) {
+    const button = click.target.closest('[data-event-action]');
+    if (!button) return;
+    events = loadList(CALENDAR_KEY);
+    const item = events.find(event => event.id === button.parentElement.dataset.eventId);
+    if (!item) { render(); return; }
+    const deleting = button.dataset.eventAction === 'delete';
+    if (deleting) {
+      const key = eventKey(item);
+      if (item.sourceFiles?.length || readNotepad(noteField.value).entries.has(key)) {
+        localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...new Set([...loadList(EXCLUDED_KEY), key])]));
+      }
+      events = events.filter(event => event.id !== item.id);
+    } else {
+      item.status = item.status === 'promotion' ? 'scheduled' : 'promotion';
+    }
+    saveEvents();
+    feedback.textContent = item.product + (deleting ? ' foi excluído do calendário.' :
+      item.status === 'promotion' ? ' marcado como em promoção.' : ' marcado como agendado.');
+    if (deleting) byId(click.currentTarget === list ? 'loja-list-title' : 'loja-radar-title').focus();
+    else Array.from(click.currentTarget.querySelectorAll('[data-event-id]'))
+      .find(actions => actions.dataset.eventId === item.id)?.firstElementChild.focus();
+  }
+  list.addEventListener('click', handleEventAction);
+  byId('loja-radar-list').addEventListener('click', handleEventAction);
+
+  function speakLoja(text) {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+    const message = new SpeechSynthesisUtterance(text);
+    message.lang = 'pt-BR';
+    const voices = window.speechSynthesis.getVoices().filter(option => /^pt[-_]BR$/i.test(option.lang));
+    const voice = voices.find(option => option.localService) || voices[0];
+    if (voice) message.voice = voice;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(message);
+  }
+
+  byId('loja-radar-speak').addEventListener('click', () => {
+    if (radarSpeech) speakLoja(radarSpeech);
+  });
+
+  const backupButton = byId('loja-backup');
+  const restoreButton = byId('loja-restore');
+  const restoreInput = byId('loja-restore-file');
+  const backupKeys = [CALENDAR_KEY, NOTEPAD_KEY, FILES_KEY, EXCLUDED_KEY];
+
+  byId('loja-open-notes').addEventListener('click', () => byId('loja-notes-dialog').showModal());
+
+  backupButton.addEventListener('click', () => {
+    const backup = {
+      format: 'jarvis-loja',
+      version: 1,
+      [CALENDAR_KEY]: loadList(CALENDAR_KEY),
+      [NOTEPAD_KEY]: localStorage.getItem(NOTEPAD_KEY) || '',
+      [FILES_KEY]: loadList(FILES_KEY),
+      [EXCLUDED_KEY]: loadList(EXCLUDED_KEY)
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'jarvis-loja-backup.json';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    feedback.textContent = 'Backup baixado como jarvis-loja-backup.json.';
+  });
+
+  function parseBackup(raw) {
+    const backup = JSON.parse(raw);
+    if (!backup || Array.isArray(backup) || typeof backup !== 'object' ||
+        (Object.hasOwn(backup, 'version') && backup.version !== 1) ||
+        (Object.hasOwn(backup, 'format') && backup.format !== 'jarvis-loja')) {
+      throw new Error('Formato de backup incompatível.');
+    }
+    const readList = (key, fallback) => {
+      const value = backup[key] ?? fallback;
+      return typeof value === 'string' ? JSON.parse(value) : value;
+    };
+    const importedEvents = readList(CALENDAR_KEY);
+    const importedFiles = readList(FILES_KEY);
+    const exclusions = readList(EXCLUDED_KEY, []);
+    const notes = backup[NOTEPAD_KEY];
+    const seenIds = new Set();
+    const validDate = date => {
+      if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+      return normalizeDate(...date.split('-').map(Number)) === date;
+    };
+    const validEvent = item => {
+      if (!item || typeof item.id !== 'string' || !item.id || seenIds.has(item.id) ||
+          typeof item.product !== 'string' || !item.product.trim() || !validDate(item.date) ||
+          !['scheduled', 'promotion'].includes(item.status) ||
+          !['manual', 'notepad'].includes(item.source) ||
+          ['note', 'promoNote', 'sourceFile'].some(key => item[key] !== undefined && typeof item[key] !== 'string') ||
+          (item.monthlyValidity !== undefined && typeof item.monthlyValidity !== 'boolean') ||
+          (item.sourceFiles !== undefined && (!Array.isArray(item.sourceFiles) ||
+            !item.sourceFiles.every(source => typeof source === 'string')))) return false;
+      seenIds.add(item.id);
+      return true;
+    };
+    if (!Array.isArray(importedEvents) || !importedEvents.every(validEvent) || typeof notes !== 'string' ||
+        !Array.isArray(importedFiles) || !importedFiles.every(file => file && typeof file.name === 'string' &&
+          Number.isSafeInteger(file.count) && file.count >= 0) ||
+        !Array.isArray(exclusions) || !exclusions.every(value => typeof value === 'string')) {
+      throw new Error('O arquivo precisa conter calendário, notas e histórico de importações válidos.');
+    }
+    return [JSON.stringify(importedEvents), notes, JSON.stringify(importedFiles), JSON.stringify(exclusions)];
+  }
+
+  function restoreBackup(serialized) {
+    const previous = backupKeys.map(key => localStorage.getItem(key));
+    try {
+      // Remove first so a large replacement does not compete with old records.
+      backupKeys.forEach(key => localStorage.removeItem(key));
+      backupKeys.forEach((key, index) => localStorage.setItem(key, serialized[index]));
+    } catch (error) {
+      backupKeys.forEach(key => localStorage.removeItem(key));
+      backupKeys.forEach((key, index) => {
+        if (previous[index] !== null) localStorage.setItem(key, previous[index]);
+      });
+      throw error;
+    }
+
+    events = pruneLegacyEvents();
+    noteField.value = serialized[1];
+    migrateSources(noteField.value);
+    month = initialMonth(events);
+    selectedDate = null;
+    byId('loja-event-date').value = dateKey(month);
+    if (events.some(legacyImport)) window.jarvisParseLojaNotepad(noteField.value, { repairLegacy: true });
+    else render();
+    renderFiles();
+  }
+
+  restoreButton.addEventListener('click', () => restoreInput.click());
+  restoreInput.addEventListener('change', async () => {
+    const file = restoreInput.files[0];
+    restoreInput.value = '';
+    if (!file) return;
+    if (attachmentButton.disabled) {
+      feedback.textContent = 'Aguarde o término da importação para restaurar o backup.';
+      return;
+    }
+    restoreButton.disabled = true;
+    try {
+      const data = parseBackup(await file.text());
+      restoreBackup(data);
+      feedback.textContent = 'Backup restaurado. ' + events.length + ' produto(s) no calendário.';
+    } catch (error) {
+      feedback.textContent = error.name === 'QuotaExceededError' ? 'Espaço insuficiente. Os dados anteriores foram mantidos.'
+        : error instanceof SyntaxError ? 'Arquivo JSON inválido.' : 'Falha ao restaurar: ' + error.message;
+    } finally {
+      restoreButton.disabled = false;
+    }
+  });
+
+  const installButton = byId('loja-install');
+  let installPrompt;
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    installPrompt = event;
+    installButton.hidden = false;
+  });
+  installButton.addEventListener('click', async () => {
+    const prompt = installPrompt;
+    installPrompt = undefined;
+    installButton.hidden = true;
+    if (prompt) await prompt.prompt();
+  });
+  window.addEventListener('appinstalled', () => { installButton.hidden = true; });
+  if ('serviceWorker' in navigator && window.isSecureContext && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {
+      feedback.textContent = 'O navegador não conseguiu preparar o modo offline.';
+    });
+  }
+
+  window.addEventListener('storage', event => {
+    if (event.key === NOTEPAD_KEY) {
+      noteField.value = event.newValue || '';
+    }
+    if (event.key === FILES_KEY || event.key === null) renderFiles();
+    if (event.key === CALENDAR_KEY || event.key === null) {
+      events = loadList(CALENDAR_KEY);
+      render();
+    }
+  });
+  window.addEventListener('focus', () => radar(new Date()));
+  byId('loja-event-date').value = dateKey(new Date());
+  renderFiles();
+  if (events.some(legacyImport)) {
+    window.jarvisParseLojaNotepad(noteField.value, { repairLegacy: true });
+  } else {
+    render();
+  }
+})();

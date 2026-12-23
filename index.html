@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#480000">
+  <title>JARVIS · Loja de Suplementos</title>
+  <link rel="icon" href="./emblema.webp" type="image/webp">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./supplements-calendar.js"></script>
+</head>
+<body>
+    <section id="supplements-calendar-workspace" class="panel" aria-labelledby="loja-title">
+      <canvas id="loja-circuit-canvas" aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;"></canvas>
+      <header class="panel-heading">
+        <h1 id="loja-title">Loja de suplementos</h1>
+        <button type="button" id="loja-install" hidden>Instalar aplicativo</button>
+      </header>
+      <div id="loja-annual-grid" class="loja-annual-grid" aria-label="Calendário anual">
+        <div id="loja-months-first" class="loja-month-block" role="group" aria-label="Janeiro a junho"></div>
+        <div class="loja-core">
+          <div class="loja-reactor-wrap">
+            <svg class="hud-radar-svg" viewBox="0 0 500 500" fill="none" aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;">
+              <circle cx="250" cy="250" r="242" stroke="#ffffff" stroke-opacity=".54" stroke-dasharray="1 7" />
+              <circle class="hud-spin-slow" data-loja-ring="outer" cx="250" cy="250" r="228" stroke="#f8fafc" stroke-opacity=".78" stroke-width="3" stroke-dasharray="45 12 8 12 90 15" />
+              <circle class="hud-spin-reverse" data-loja-ring="inner" cx="250" cy="250" r="206" stroke="#ff1e1e" stroke-opacity=".85" stroke-width="10" stroke-dasharray="4 32" />
+              <circle class="hud-spin-fast" cx="250" cy="250" r="172" stroke="#f8fafc" stroke-opacity=".75" stroke-width="3" stroke-dasharray="2 10" />
+              <circle class="hud-spin-reverse" cx="250" cy="250" r="148" stroke="#480000" stroke-opacity=".95" stroke-width="6" stroke-dasharray="85 72" />
+            </svg>
+            <button class="insignia reactor-badge" type="button" style="width:56%;height:56%;min-width:0;min-height:0;padding:0;border-radius:50%;position:relative;z-index:2;" aria-label="Núcleo da Loja" aria-haspopup="dialog" title="Abrir Radar">
+              <img src="emblema.webp" alt="Logo">
+              <span class="reactor-core" aria-hidden="true"><span class="reactor-bloom"></span><span class="reactor-ring"></span><span class="reactor-segments"></span></span>
+              <span class="reactor-shield" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div class="loja-year-nav">
+            <button type="button" id="loja-year-prev" aria-label="Ano anterior">‹</button>
+            <strong id="loja-year" aria-live="polite"></strong>
+            <button type="button" id="loja-year-next" aria-label="Próximo ano">›</button>
+          </div>
+          <div class="loja-core-tools">
+            <button type="button" id="loja-open-radar" aria-haspopup="dialog">🔔 Radar (0)</button>
+            <button type="button" id="loja-radar-speak" aria-label="Ouvir aviso do Radar" title="Ouvir aviso do Radar">🔊</button>
+            <button type="button" id="loja-open-add" aria-haspopup="dialog">➕ Adicionar</button>
+            <button type="button" id="loja-open-products" aria-haspopup="dialog" aria-label="Produtos do mês">📦 Produtos do Mês</button>
+          </div>
+          <div id="loja-center-status" class="loja-center-status"></div>
+          <div class="loja-data-tools">
+            <button type="button" id="loja-open-notes" aria-haspopup="dialog">📝 Notas / Importar Arquivo</button>
+            <button type="button" id="loja-backup">💾 Backup</button>
+            <button type="button" id="loja-restore" title="Substituir os dados atuais pelos do backup selecionado">📂 Restaurar</button>
+            <input id="loja-restore-file" type="file" accept=".json,application/json" hidden>
+          </div>
+        </div>
+        <div id="loja-months-second" class="loja-month-block" role="group" aria-label="Julho a dezembro"></div>
+      </div>
+      <p id="loja-calendar-feedback" role="status"></p>
+      <dialog id="loja-radar-dialog" class="loja-dialog" aria-labelledby="loja-radar-title">
+        <header>
+          <h2 id="loja-radar-title" tabindex="-1">Radar antecipado</h2>
+          <button type="button" data-loja-close aria-label="Fechar Radar" autofocus>×</button>
+        </header>
+        <p id="loja-radar-message"></p>
+        <ul id="loja-radar-list"></ul>
+      </dialog>
+      <dialog id="loja-add-dialog" class="loja-dialog" aria-labelledby="loja-form-title">
+        <header>
+          <h2 id="loja-form-title">Agendar produto</h2>
+          <button type="button" data-loja-close aria-label="Fechar cadastro">×</button>
+        </header>
+        <form id="loja-event-form">
+          <label>Produto<input id="loja-event-product" required maxlength="160" autofocus></label>
+          <label>Data<input type="date" id="loja-event-date" min="1000-01-01" max="9999-12-31" required></label>
+          <label>Detalhes da promoção<textarea id="loja-event-note" rows="2" maxlength="600"></textarea></label>
+          <button type="submit" class="loja-primary">Salvar</button>
+          <p id="loja-form-feedback" role="status"></p>
+        </form>
+      </dialog>
+      <dialog id="loja-products-dialog" class="loja-dialog" aria-labelledby="loja-list-title">
+        <header>
+          <h2 id="loja-list-title" tabindex="-1">Produtos do mês</h2>
+          <button type="button" data-loja-close aria-label="Fechar produtos" autofocus>×</button>
+        </header>
+        <button type="button" id="loja-clear-day" hidden>📋 Mostrar todos do mês</button>
+        <p id="loja-event-empty">Nenhum produto agendado neste período.</p>
+        <ul id="loja-event-list"></ul>
+      </dialog>
+      <dialog id="loja-notes-dialog" class="loja-dialog" aria-labelledby="loja-notes-title">
+        <header>
+          <h2 id="loja-notes-title">Notas / Importar Arquivo</h2>
+          <button type="button" data-loja-close aria-label="Fechar notas" autofocus>×</button>
+        </header>
+        <div id="jarvis-loja-note-panel">
+              <input type="file" id="jarvis-loja-file-input" accept=".pdf,.csv,.txt,.md" multiple hidden>
+              <button type="button" id="btn-jarvis-loja-upload" aria-label="Anexar Arquivo (PDF / CSV / TXT / MD)">📎 Anexar arquivo (MD, TXT, PDF ou CSV)</button>
+              <p id="loja-files-status" role="status"></p>
+              <ul id="jarvis-loja-files" aria-label="Arquivos assimilados" hidden></ul>
+              <label for="jarvis-loja-notepad">Bloco de notas da loja</label>
+              <textarea id="jarvis-loja-notepad" rows="10" placeholder="Cole aqui as datas e produtos da loja. Exemplo:&#10;05/02 - Whey Isolado 900g (Promoção)&#10;14/02 - Creatina 300g + Pré-Treino&#10;10/03 - Termogênico Importado"></textarea>
+              <button type="button" id="loja-sync-notepad">Sincronizar com o calendário</button>
+              <p id="loja-notepad-status" role="status"></p>
+        </div>
+      </dialog>
+    </section>
+</body>
+</html>
