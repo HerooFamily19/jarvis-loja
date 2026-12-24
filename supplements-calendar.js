@@ -211,8 +211,129 @@
     return { entries, rules, skipped };
   }
 
-  function pruneLegacyEvents() {
-    const stored = loadList(CALENDAR_KEY);
+  function openPhotoDB() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('jarvis_loja_photos_db', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('photos', { keyPath: 'eventId' });
+      let blocked = false;
+      request.onsuccess = () => {
+        if (blocked) request.result.close();
+        else resolve(request.result);
+      };
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => {
+        blocked = true;
+        reject(new Error('Feche as outras janelas da Loja e tente novamente.'));
+      };
+    });
+  }
+
+  async function photoTransaction(mode, run) {
+    const db = await openPhotoDB();
+    try {
+      return await new Promise((resolve, reject) => {
+        const transaction = db.transaction('photos', mode);
+        transaction.onabort = () => reject(transaction.error || new Error('Operação de fotos cancelada.'));
+        transaction.oncomplete = () => resolve(request?.result);
+        let request;
+        try {
+          request = run(transaction.objectStore('photos'));
+        } catch (error) {
+          transaction.abort();
+          reject(error);
+        }
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  const JarvisLojaPhotoDB = {
+    savePhoto(eventId, dataUrl) {
+      return photoTransaction('readwrite', store => store.put({ eventId, dataUrl }));
+    },
+    async getPhoto(eventId) {
+      const record = await photoTransaction('readonly', store => store.get(eventId));
+      return record?.dataUrl;
+    },
+    deletePhoto(eventId) {
+      return photoTransaction('readwrite', store => store.delete(eventId));
+    },
+    async getAllPhotos() {
+      const records = await photoTransaction('readonly', store => store.getAll());
+      return new Map(records.map(({ eventId, dataUrl }) => [eventId, dataUrl]));
+    },
+    applyChanges(changes) {
+      if (changes.size === 1) {
+        const [[id, dataUrl]] = changes;
+        return dataUrl ? this.savePhoto(id, dataUrl) : this.deletePhoto(id);
+      }
+      return photoTransaction('readwrite', store => {
+        for (const [eventId, dataUrl] of changes) {
+          if (dataUrl) store.put({ eventId, dataUrl });
+          else store.delete(eventId);
+        }
+      });
+    }
+  };
+
+  let photos = new Map();
+  let calendarQueue = Promise.resolve();
+
+  function queueCalendar(task) {
+    const operation = calendarQueue.then(task);
+    calendarQueue = operation.catch(() => {});
+    return operation;
+  }
+
+  function loadCalendar() {
+    return loadList(CALENDAR_KEY).map(item => {
+      if (!item || typeof item !== 'object') return item;
+      const photo = photos.get(item.id);
+      return photo ? { ...item, imageData: photo } : item;
+    });
+  }
+
+  function calendarMetadata(items) {
+    return JSON.stringify(items.map(({ imageData, hasImage, ...item }) =>
+      validPhoto(imageData) || hasImage ? { ...item, hasImage: true } : item));
+  }
+
+  // Grava o IndexedDB primeiro. Se o localStorage rejeitar a mudança,
+  // restaura somente as fotos tocadas pela operação.
+  async function commitCalendar(items, writeMetadata, replace = false) {
+    const changes = new Map();
+    const desired = new Map(items.filter(item => validPhoto(item.imageData))
+      .map(item => [item.id, item.imageData]));
+    const currentIds = new Set(items.map(item => item.id));
+    const removed = new Set(loadList(CALENDAR_KEY).map(item => item?.id));
+    for (const [id, data] of desired) {
+      if (photos.get(id) !== data) changes.set(id, data);
+    }
+    for (const id of photos.keys()) {
+      if (replace ? !desired.has(id) : removed.has(id) && !currentIds.has(id)) {
+        changes.set(id, undefined);
+      }
+    }
+    const metadata = calendarMetadata(items);
+    if (changes.size) await JarvisLojaPhotoDB.applyChanges(changes);
+    try {
+      if (writeMetadata) writeMetadata(metadata);
+      else localStorage.setItem(CALENDAR_KEY, metadata);
+    } catch (error) {
+      if (changes.size) {
+        const previous = new Map([...changes.keys()].map(id => [id, photos.get(id)]));
+        await JarvisLojaPhotoDB.applyChanges(previous);
+      }
+      throw error;
+    }
+    for (const [id, data] of changes) {
+      if (data) photos.set(id, data);
+      else photos.delete(id);
+    }
+  }
+
+  function pruneLegacyEvents(stored) {
     const valid = stored.filter(event => typeof event?.product === 'string' &&
       !/&#x20;/i.test(event.product) && cleanLine(event.product));
     const cleanEvents = new Map(valid.filter(event => !legacyMonthPrefix.test(event.product))
@@ -232,7 +353,6 @@
       }
       return false;
     });
-    if (remaining.length !== stored.length) localStorage.setItem(CALENDAR_KEY, JSON.stringify(remaining));
     return remaining;
   }
 
@@ -276,7 +396,7 @@
     return { sources, skipped };
   }
 
-  let events = pruneLegacyEvents();
+  let events = pruneLegacyEvents(loadCalendar());
   let month = initialMonth(events);
   let selectedDate = null;
   let radarSpeech = '';
@@ -295,27 +415,27 @@
   const attachmentButton = byId('btn-jarvis-loja-upload');
   const attachmentStatus = byId('loja-files-status');
   const attachmentList = byId('jarvis-loja-files');
-  function saveEvents() {
-    localStorage.setItem(CALENDAR_KEY, JSON.stringify(events));
+  async function saveEvents(items) {
+    await commitCalendar(items);
+    events = items;
     render();
   }
 
-  function migrateSources(raw) {
+  function migrateSources(raw, items) {
     const { sources } = readSources(raw);
-    let changed = false;
-    for (const event of events) {
+    for (const event of items) {
       if (event.source !== 'notepad' || Array.isArray(event.sourceFiles)) continue;
       const key = eventKey(event);
       event.sourceFiles = [...sources].filter(([, entries]) => entries.has(key)).map(([source]) => source);
       if (!event.sourceFiles.length) {
         event.sourceFiles.push(event.sourceFile ? fileSource(event.sourceFile) : NOTEPAD_SOURCE);
       }
-      changed = true;
     }
-    if (changed) localStorage.setItem(CALENDAR_KEY, JSON.stringify(events));
   }
 
-  window.jarvisParseLojaNotepad = (raw, { appendMode = false, sourceFile, repairLegacy = false } = {}) => {
+  window.jarvisParseLojaNotepad = (raw, options) => queueCalendar(() => parseLojaNotepad(raw, options));
+
+  async function parseLojaNotepad(raw, { appendMode = false, sourceFile, repairLegacy = false } = {}) {
     const { sources, skipped } = readSources(raw, sourceFile);
     const incoming = new Map();
     for (const [source, entries] of sources) {
@@ -326,12 +446,11 @@
     }
     const excluded = loadList(EXCLUDED_KEY).map(key => key.replace(/^(\d{4}-\d{2}-\d{2})\|/, '$1::'));
     const suppressed = new Set(sourceFile || appendMode || repairLegacy ? excluded : excluded.filter(key => incoming.has(key)));
-    if (suppressed.size !== excluded.length) localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...suppressed]));
 
-    events = loadList(CALENDAR_KEY);
-    migrateSources(localStorage.getItem(NOTEPAD_KEY) || '');
+    const stored = pruneLegacyEvents(loadCalendar());
+    migrateSources(localStorage.getItem(NOTEPAD_KEY) || '', stored);
     const existing = new Map();
-    for (const event of events) {
+    for (const event of stored) {
       const repaired = repairLegacy ? repairImportedEvent(event, incoming) : event;
       const key = eventKey(repaired), duplicate = existing.get(key);
       if (!duplicate) existing.set(key, repaired);
@@ -402,17 +521,21 @@
       month = new Date(year, m - 1, 1);
       selectedDate = null;
     }
-    events = [...next.values()];
-    saveEvents();
+    await saveEvents([...next.values()]);
+    if (suppressed.size !== excluded.length) localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...suppressed]));
     const message = '✅ Sincronizado: ' + addedCount + ' novo(s) produto(s) adicionado(s) (' +
       keptCount + ' já existentes mantidos).' + (removedCount ? ' ' + removedCount + ' removido(s).' : '');
     byId('loja-notepad-status').textContent = message;
     return { addedCount, keptCount, imported: addedCount, matched: addedCount + keptCount, removedCount, updated, skipped,
       excluded: [...incoming.keys()].filter(key => suppressed.has(key)).length, message };
-  };
+  }
 
-  function syncNotepad() {
-    window.jarvisParseLojaNotepad(noteField.value);
+  async function syncNotepad() {
+    try {
+      await window.jarvisParseLojaNotepad(noteField.value);
+    } catch (error) {
+      byId('loja-notepad-status').textContent = 'Falha ao sincronizar: ' + error.message;
+    }
   }
 
   const sorted = (a, b) => a.date.localeCompare(b.date) || a.product.localeCompare(b.product, 'pt-BR');
@@ -858,32 +981,34 @@
     if (!format) throw new Error('Selecione um arquivo PDF, CSV, TXT ou MD.');
     const name = file.name.replace(/[\r\n\u0000-\u001F]+/gu, ' ').trim();
     const extractedText = normalizeFileRows(format === 'pdf' ? await readLojaPdf(file) : await file.text());
-    const { entries, rules, skipped } = readNotepad(extractedText);
-    const previousFiles = loadList(FILES_KEY);
-    const files = previousFiles.filter(item => fileSource(item.name) !== fileSource(name));
-    const known = files.length !== previousFiles.length;
-    if (!entries.size && (skipped || !known)) throw new Error('Nenhum produto com data válida foi encontrado.');
-    const sections = notepadSections(localStorage.getItem(NOTEPAD_KEY) || '');
-    const lines = [...entries.values()].map(item =>
-      (item.monthlyValidity ? item.date.slice(5, 7) : shortDate(item.date)) + '/' + item.date.slice(0, 4) +
-      ' - ' + item.product + (item.note ? ' (' + item.note + ')' : '')
-    );
-    const addedToNotepad = lines.length;
-    for (const [date, rule] of rules) {
-      lines.push('Regra ' + shortDate(date) + '/' + date.slice(0, 4) + ': ' + rule);
-    }
-    const result = window.jarvisParseLojaNotepad(extractedText, { appendMode: true, sourceFile: name });
-    const blocks = sections.filter(section => !section.name || fileSource(section.name) !== fileSource(name))
-      .map(section => [section.heading, ...section.lines].filter((line, i) => i || line).join('\n').trim())
-      .filter(Boolean);
-    blocks.push(['--- Arquivo assimilado: ' + name + ' ---', ...lines].join('\n'));
-    const next = blocks.join('\n\n');
-    localStorage.setItem(NOTEPAD_KEY, next);
-    noteField.value = next;
-    files.unshift({ name, count: result.matched });
-    localStorage.setItem(FILES_KEY, JSON.stringify(files));
-    renderFiles();
-    return { ...result, name, addedToNotepad };
+    return queueCalendar(async () => {
+      const { entries, rules, skipped } = readNotepad(extractedText);
+      const previousFiles = loadList(FILES_KEY);
+      const files = previousFiles.filter(item => fileSource(item.name) !== fileSource(name));
+      const known = files.length !== previousFiles.length;
+      if (!entries.size && (skipped || !known)) throw new Error('Nenhum produto com data válida foi encontrado.');
+      const sections = notepadSections(localStorage.getItem(NOTEPAD_KEY) || '');
+      const lines = [...entries.values()].map(item =>
+        (item.monthlyValidity ? item.date.slice(5, 7) : shortDate(item.date)) + '/' + item.date.slice(0, 4) +
+        ' - ' + item.product + (item.note ? ' (' + item.note + ')' : '')
+      );
+      const addedToNotepad = lines.length;
+      for (const [date, rule] of rules) {
+        lines.push('Regra ' + shortDate(date) + '/' + date.slice(0, 4) + ': ' + rule);
+      }
+      const result = await parseLojaNotepad(extractedText, { appendMode: true, sourceFile: name });
+      const blocks = sections.filter(section => !section.name || fileSource(section.name) !== fileSource(name))
+        .map(section => [section.heading, ...section.lines].filter((line, i) => i || line).join('\n').trim())
+        .filter(Boolean);
+      blocks.push(['--- Arquivo assimilado: ' + name + ' ---', ...lines].join('\n'));
+      const next = blocks.join('\n\n');
+      localStorage.setItem(NOTEPAD_KEY, next);
+      noteField.value = next;
+      files.unshift({ name, count: result.matched });
+      localStorage.setItem(FILES_KEY, JSON.stringify(files));
+      renderFiles();
+      return { ...result, name, addedToNotepad };
+    });
   };
 
   attachmentButton.addEventListener('click', () => attachmentInput.click());
@@ -910,7 +1035,6 @@
   });
 
   noteField.value = localStorage.getItem(NOTEPAD_KEY) || '';
-  migrateSources(noteField.value);
   noteField.addEventListener('input', () => {
     localStorage.setItem(NOTEPAD_KEY, noteField.value);
   });
@@ -973,7 +1097,7 @@
     openProducts(button);
   });
 
-  form.addEventListener('submit', event => {
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     const product = byId('loja-event-product').value.trim();
     const date = byId('loja-event-date').value;
@@ -983,29 +1107,35 @@
       return;
     }
     const entry = { product, date, note: byId('loja-event-note').value.trim(), status: 'scheduled', source: 'manual' };
-    events = loadList(CALENDAR_KEY);
-    if (events.some(item => eventKey(item) === eventKey(entry))) {
-      formFeedback.textContent = 'Esse produto já está agendado para ' + shortDate(date) + '.';
-      return;
+    try {
+      await queueCalendar(async () => {
+        const current = loadCalendar();
+        if (current.some(item => eventKey(item) === eventKey(entry))) {
+          formFeedback.textContent = 'Esse produto já está agendado para ' + shortDate(date) + '.';
+          return;
+        }
+        current.push({ id: crypto.randomUUID(), ...entry });
+        month = new Date(year, m - 1, 1);
+        selectedDate = null;
+        await saveEvents(current);
+        form.reset();
+        addDialog.close();
+        feedback.textContent = product + ' agendado para ' + shortDate(date) + '.';
+      });
+    } catch (error) {
+      formFeedback.textContent = 'Falha ao agendar: ' + error.message;
     }
-    events.push({ id: crypto.randomUUID(), ...entry });
-    month = new Date(year, m - 1, 1);
-    selectedDate = null;
-    form.reset();
-    addDialog.close();
-    saveEvents();
-    feedback.textContent = product + ' agendado para ' + shortDate(date) + '.';
   });
 
-  function handleEventAction(click) {
+  async function handleEventAction(click) {
     const button = click.target.closest('[data-event-action]');
     if (!button) return;
     const { eventAction: action } = button.dataset;
     const id = button.closest('[data-event-id]').dataset.eventId;
-    events = loadList(CALENDAR_KEY);
-    const item = events.find(event => event.id === id);
+    const productList = click.currentTarget;
+    const item = loadCalendar().find(event => event.id === id);
     if (item && action === 'photo') {
-      photoTarget = { id, list: click.currentTarget };
+      photoTarget = { id, list: productList };
       photoInput.click();
       return;
     }
@@ -1016,26 +1146,30 @@
       photoDialog.showModal();
       return;
     }
-    if (!item) { render(); return; }
-    const deleting = button.dataset.eventAction === 'delete';
-    if (deleting) {
-      const key = eventKey(item);
-      if (item.sourceFiles?.length || readNotepad(noteField.value).entries.has(key)) {
-        localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...new Set([...loadList(EXCLUDED_KEY), key])]));
-      }
-      events = events.filter(event => event.id !== item.id);
-    } else {
-      item.status = item.status === 'promotion' ? 'scheduled' : 'promotion';
-    }
-    saveEvents();
-    feedback.textContent = item.product + (deleting ? ' foi excluído do calendário.' :
-      item.status === 'promotion' ? ' marcado como em promoção.' : ' marcado como agendado.');
-    if (deleting) {
-      const heading = click.currentTarget === catalogList ? catalogTitle :
-        byId(click.currentTarget === list ? 'loja-list-title' : 'loja-radar-title');
-      heading.focus();
-    } else {
-      focusEventAction(click.currentTarget, item.id, 'promotion');
+    try {
+      await queueCalendar(async () => {
+        const current = loadCalendar();
+        const entry = current.find(event => event.id === id);
+        if (!entry) { render(); return; }
+        const deleting = action === 'delete';
+        if (!deleting) entry.status = entry.status === 'promotion' ? 'scheduled' : 'promotion';
+        await saveEvents(deleting ? current.filter(event => event.id !== id) : current);
+        if (deleting) {
+          const key = eventKey(entry);
+          if (entry.sourceFiles?.length || readNotepad(noteField.value).entries.has(key)) {
+            localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...new Set([...loadList(EXCLUDED_KEY), key])]));
+          }
+          const heading = productList === catalogList ? catalogTitle :
+            byId(productList === list ? 'loja-list-title' : 'loja-radar-title');
+          heading.focus();
+        } else {
+          focusEventAction(productList, id, 'promotion');
+        }
+        feedback.textContent = entry.product + (deleting ? ' foi excluído do calendário.' :
+          entry.status === 'promotion' ? ' marcado como em promoção.' : ' marcado como agendado.');
+      });
+    } catch (error) {
+      photoFeedbacks.get(productList).textContent = 'Falha ao alterar o produto: ' + error.message;
     }
   }
   list.addEventListener('click', handleEventAction);
@@ -1199,7 +1333,7 @@
   }
 
   catalogButton.addEventListener('click', () => {
-    events = loadList(CALENDAR_KEY);
+    events = loadCalendar();
     renderCatalog();
     catalogDialog.showModal();
   });
@@ -1306,28 +1440,51 @@
       ?.querySelector('[data-event-action="' + action + '"]')?.focus({ preventScroll: true });
   }
 
+  async function readProductImage(file) {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        return await createImageBitmap(file);
+      } catch {
+        // O decodificador de <img> pode aceitar imagens rejeitadas pelo bitmap.
+      }
+    }
+    const src = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.onabort = () => reject(new Error('Leitura da foto cancelada.'));
+      reader.readAsDataURL(file);
+    });
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Imagem não reconhecida.'));
+      img.src = src;
+    });
+  }
+
   async function compressProductPhoto(file) {
-    const url = URL.createObjectURL(file);
+    const image = await readProductImage(file);
     try {
-      const image = new Image();
-      image.src = url;
-      await image.decode();
-      const { naturalWidth: width, naturalHeight: height } = image;
-      const scale = Math.min(1, 1600 / Math.max(width, height));
+      const width = image.naturalWidth || image.width;
+      const height = image.naturalHeight || image.height;
+      if (!width || !height) throw new Error('Imagem inválida');
+      const maxSide = 1200;
+      const scale = Math.min(1, maxSide / Math.max(width, height));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
       const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx || !width || !height) throw new Error('Imagem inválida');
+      if (!ctx) throw new Error('Não foi possível processar a imagem.');
       ctx.fillStyle = '#050505';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const data = canvas.toDataURL('image/jpeg', 0.94);
+      const data = canvas.toDataURL('image/jpeg', 0.85);
       if (!validPhoto(data)) throw new Error('JPEG inválido');
       return data;
     } finally {
-      URL.revokeObjectURL(url);
+      image.close?.();
     }
   }
 
@@ -1338,50 +1495,72 @@
     if (!file || !target) return;
     const status = photoFeedbacks.get(target.list);
     status.textContent = 'Preparando foto…';
+    let imageData;
     try {
-      const imageData = await compressProductPhoto(file);
-      const current = loadList(CALENDAR_KEY);
-      const item = current.find(event => event.id === target.id);
-      if (!item) {
-        status.textContent = 'O produto mudou ou foi excluído. Abra a lista para selecionar a foto novamente.';
-        return;
-      }
-      item.imageData = imageData;
-      localStorage.setItem(CALENDAR_KEY, JSON.stringify(current));
-      events = current;
-      // Atualiza as listas sem reconstruir os calendários e perder o gatilho de abertura.
-      radar(new Date());
-      renderProducts();
-      if (catalogDialog.open) renderCatalog();
-      if (target.list.closest('dialog').open) focusEventAction(target.list, item.id, 'photo');
-      status.textContent = 'Foto salva para ' + cleanProduct(item.product) + '.';
+      imageData = await compressProductPhoto(file);
+    } catch {
+      status.textContent = 'Não foi possível ler a foto. Verifique se o arquivo abre no seu PC ou tente JPEG, PNG ou WebP.';
+      return;
+    }
+    try {
+      await queueCalendar(async () => {
+        const current = loadCalendar();
+        const item = current.find(event => event.id === target.id);
+        if (!item) {
+          status.textContent = 'O produto mudou ou foi excluído. Abra a lista para selecionar a foto novamente.';
+          return;
+        }
+        item.imageData = imageData;
+        await commitCalendar(current);
+        events = current;
+        // Atualiza as listas sem reconstruir os calendários e perder o gatilho de abertura.
+        radar(new Date());
+        renderProducts();
+        if (catalogDialog.open) renderCatalog();
+        if (target.list.closest('dialog').open) focusEventAction(target.list, item.id, 'photo');
+        status.textContent = 'Foto salva para ' + cleanProduct(item.product) + '.';
+      });
     } catch (error) {
       status.textContent = error.name === 'QuotaExceededError'
-        ? 'Armazenamento cheio. A foto anterior foi mantida.'
-        : 'Não foi possível preparar essa imagem. Tente um arquivo JPG ou PNG.';
+        ? 'Armazenamento do navegador cheio. A foto anterior foi mantida.'
+        : 'Não foi possível salvar a foto no armazenamento da Loja: ' + error.message;
     }
   });
 
   byId('loja-open-notes').addEventListener('click', () => byId('loja-notes-dialog').showModal());
 
-  backupButton.addEventListener('click', () => {
-    const backup = {
-      format: 'jarvis-loja',
-      version: 1,
-      [CALENDAR_KEY]: loadList(CALENDAR_KEY),
-      [NOTEPAD_KEY]: localStorage.getItem(NOTEPAD_KEY) || '',
-      [FILES_KEY]: loadList(FILES_KEY),
-      [EXCLUDED_KEY]: loadList(EXCLUDED_KEY)
-    };
-    const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'jarvis-loja-backup.json';
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    feedback.textContent = 'Backup baixado como jarvis-loja-backup.json.';
+  backupButton.addEventListener('click', async () => {
+    backupButton.disabled = true;
+    try {
+      await queueCalendar(async () => {
+        const photoBackup = await JarvisLojaPhotoDB.getAllPhotos();
+        const backup = {
+          format: 'jarvis-loja',
+          version: 1,
+          [CALENDAR_KEY]: loadList(CALENDAR_KEY).map(({ imageData, hasImage, ...event }) => {
+            const photo = photoBackup.get(event.id) || imageData;
+            if (hasImage && !validPhoto(photo)) throw new Error('Foto indisponível para ' + event.product + '.');
+            return validPhoto(photo) ? { ...event, imageData: photo } : event;
+          }),
+          [NOTEPAD_KEY]: localStorage.getItem(NOTEPAD_KEY) || '',
+          [FILES_KEY]: loadList(FILES_KEY),
+          [EXCLUDED_KEY]: loadList(EXCLUDED_KEY)
+        };
+        const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'jarvis-loja-backup.json';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        feedback.textContent = 'Backup baixado como jarvis-loja-backup.json.';
+      });
+    } catch (error) {
+      feedback.textContent = 'Falha ao gerar backup: ' + error.message;
+    } finally {
+      backupButton.disabled = false;
+    }
   });
 
   function parseBackup(raw) {
@@ -1423,32 +1602,42 @@
         !Array.isArray(exclusions) || !exclusions.every(value => typeof value === 'string')) {
       throw new Error('O arquivo precisa conter calendário, notas e histórico de importações válidos.');
     }
-    return [JSON.stringify(importedEvents), notes, JSON.stringify(importedFiles), JSON.stringify(exclusions)];
+    return [importedEvents, notes, JSON.stringify(importedFiles), JSON.stringify(exclusions)];
   }
 
-  function restoreBackup(serialized) {
+  async function restoreBackup(serialized) {
+    const incoming = pruneLegacyEvents(serialized[0]).map(({ hasImage, ...event }) => event);
+    migrateSources(serialized[1], incoming);
+    photos = await JarvisLojaPhotoDB.getAllPhotos();
     const previous = backupKeys.map(key => localStorage.getItem(key));
-    try {
-      // Remove first so a large replacement does not compete with old records.
-      backupKeys.forEach(key => localStorage.removeItem(key));
-      backupKeys.forEach((key, index) => localStorage.setItem(key, serialized[index]));
-    } catch (error) {
-      backupKeys.forEach(key => localStorage.removeItem(key));
-      backupKeys.forEach((key, index) => {
-        if (previous[index] !== null) localStorage.setItem(key, previous[index]);
-      });
-      throw error;
-    }
+    await commitCalendar(incoming, metadata => {
+      const values = [metadata, ...serialized.slice(1)];
+      try {
+        backupKeys.forEach(key => localStorage.removeItem(key));
+        backupKeys.forEach((key, index) => localStorage.setItem(key, values[index]));
+      } catch (error) {
+        backupKeys.forEach(key => localStorage.removeItem(key));
+        backupKeys.forEach((key, index) => {
+          if (previous[index] !== null) localStorage.setItem(key, previous[index]);
+        });
+        throw error;
+      }
+    }, true);
 
-    events = pruneLegacyEvents();
+    events = incoming;
     noteField.value = serialized[1];
-    migrateSources(noteField.value);
     month = initialMonth(events);
     selectedDate = null;
     byId('loja-event-date').value = dateKey(month);
-    if (events.some(legacyImport)) window.jarvisParseLojaNotepad(noteField.value, { repairLegacy: true });
-    else render();
+    render();
     renderFiles();
+    if (events.some(legacyImport)) {
+      try {
+        await parseLojaNotepad(noteField.value, { repairLegacy: true });
+      } catch (error) {
+        byId('loja-notepad-status').textContent = 'Backup restaurado. Há datas antigas para conferir: ' + error.message;
+      }
+    }
   }
 
   restoreButton.addEventListener('click', () => restoreInput.click());
@@ -1463,7 +1652,7 @@
     restoreButton.disabled = true;
     try {
       const data = parseBackup(await file.text());
-      restoreBackup(data);
+      await queueCalendar(() => restoreBackup(data));
       feedback.textContent = 'Backup restaurado. ' + events.length + ' produto(s) no calendário.';
     } catch (error) {
       feedback.textContent = error.name === 'QuotaExceededError' ? 'Espaço insuficiente. Os dados anteriores foram mantidos.'
@@ -1499,16 +1688,35 @@
     }
     if (event.key === FILES_KEY || event.key === null) renderFiles();
     if (event.key === CALENDAR_KEY || event.key === null) {
-      events = loadList(CALENDAR_KEY);
-      render();
+      queueCalendar(async () => {
+        photos = await JarvisLojaPhotoDB.getAllPhotos();
+        events = pruneLegacyEvents(loadCalendar());
+        render();
+      }).catch(() => {
+        events = pruneLegacyEvents(loadCalendar());
+        render();
+        feedback.textContent = 'Não foi possível atualizar as fotos de outra janela.';
+      });
     }
   });
   window.addEventListener('focus', () => radar(new Date()));
   byId('loja-event-date').value = dateKey(new Date());
   renderFiles();
-  if (events.some(legacyImport)) {
-    window.jarvisParseLojaNotepad(noteField.value, { repairLegacy: true });
-  } else {
+  render();
+  queueCalendar(async () => {
+    photos = await JarvisLojaPhotoDB.getAllPhotos();
+    const stored = loadList(CALENDAR_KEY);
+    const current = pruneLegacyEvents(loadCalendar());
+    migrateSources(noteField.value, current);
+    if (stored.length !== current.length || JSON.stringify(stored) !== calendarMetadata(current)) {
+      await commitCalendar(current);
+    }
+    events = current;
+    if (events.some(legacyImport)) await parseLojaNotepad(noteField.value, { repairLegacy: true });
+    else render();
+  }).catch(error => {
+    events = pruneLegacyEvents(loadCalendar());
     render();
-  }
+    feedback.textContent = 'Não foi possível preparar o armazenamento das fotos: ' + error.message;
+  });
 })();
