@@ -1090,9 +1090,35 @@
     #supplements-calendar-workspace .loja-product-actions {
       flex-wrap: wrap; margin-top: 5px; justify-content: flex-end;
     }
-    #loja-photo-preview img {
-      display: block; max-width: 100%; max-height: 60dvh;
-      margin: auto; border-radius: 6px; object-fit: contain;
+    #supplements-calendar-workspace #loja-photo-preview {
+      width: min(860px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
+    }
+    #loja-photo-tools {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+      gap: 6px; margin-bottom: 8px;
+    }
+    #supplements-calendar-workspace #loja-photo-tools button {
+      background: #050505; color: #FFFFFF; border: 1px solid #480000;
+    }
+    #supplements-calendar-workspace #loja-photo-tools button:not(:disabled):is(:hover, :focus-visible) {
+      background: #480000; border-color: #FFFFFF;
+    }
+    #loja-photo-zoom-value { min-width: 5ch; text-align: center; font-variant-numeric: tabular-nums; }
+    #loja-photo-viewport {
+      display: grid; place-items: center; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+      height: min(65dvh, 640px);
+      overflow: hidden; background: #050505; border: 1px solid #480000;
+      border-radius: 6px; touch-action: none; user-select: none; cursor: zoom-in;
+    }
+    #loja-photo-viewport.is-zoomed { cursor: grab; }
+    #loja-photo-viewport.is-dragging { cursor: grabbing; }
+    #loja-preview-image {
+      display: block; max-width: 100%; max-height: 100%; object-fit: contain;
+      transition: transform 100ms ease-out;
+    }
+    #loja-photo-viewport.is-dragging #loja-preview-image { transition: none; }
+    @media (prefers-reduced-motion: reduce) {
+      #loja-preview-image { transition: none; }
     }
     .loja-photo-feedback { margin: 0; font-size: 12px; }
     .loja-photo-feedback:not(:empty) { margin-top: 6px; }
@@ -1130,7 +1156,15 @@
         <h2 id="loja-photo-title">Foto do produto</h2>
         <button type="button" data-loja-catalog-close aria-label="Fechar foto" autofocus>✕</button>
       </header>
-      <img id="loja-preview-image" alt="Foto ampliada do produto">
+      <div id="loja-photo-tools" role="group" aria-label="Zoom da foto">
+        <button type="button" id="loja-photo-zoom-out" aria-label="Diminuir zoom" disabled>−</button>
+        <output id="loja-photo-zoom-value" aria-label="Nível de zoom" aria-live="off">100%</output>
+        <button type="button" id="loja-photo-zoom-in" aria-label="Aumentar zoom">+</button>
+        <button type="button" id="loja-photo-zoom-reset">Resetar</button>
+      </div>
+      <div id="loja-photo-viewport">
+        <img id="loja-preview-image" alt="Foto ampliada do produto" draggable="false">
+      </div>
     </dialog>
     <input id="loja-product-photo-input" type="file" accept="image/*" capture="environment" hidden>
   `);
@@ -1175,7 +1209,88 @@
   for (const dialog of [catalogDialog, photoDialog]) {
     dialog.querySelector('[data-loja-catalog-close]').addEventListener('click', () => dialog.close());
   }
-  photoDialog.addEventListener('close', () => previewImage.removeAttribute('src'));
+  const photoViewport = byId('loja-photo-viewport');
+  const zoomOut = byId('loja-photo-zoom-out');
+  const zoomIn = byId('loja-photo-zoom-in');
+  const zoomValue = byId('loja-photo-zoom-value');
+  let photoScale = 1, photoX = 0, photoY = 0;
+  let photoDrag = null;
+
+  function paintPhotoZoom() {
+    const maxX = Math.max(0, (previewImage.offsetWidth * photoScale - photoViewport.clientWidth) / 2);
+    const maxY = Math.max(0, (previewImage.offsetHeight * photoScale - photoViewport.clientHeight) / 2);
+    photoX = Math.max(-maxX, Math.min(maxX, photoX));
+    photoY = Math.max(-maxY, Math.min(maxY, photoY));
+    previewImage.style.transform = 'translate(' + photoX + 'px, ' + photoY + 'px) scale(' + photoScale + ')';
+    photoViewport.classList.toggle('is-zoomed', photoScale > 1);
+    zoomValue.value = Math.round(photoScale * 100) + '%';
+    zoomOut.disabled = photoScale === 1;
+    zoomIn.disabled = photoScale === 5;
+  }
+
+  function setPhotoZoom(scale, anchor) {
+    const next = Math.max(1, Math.min(5, scale));
+    if (next === 1) {
+      photoX = photoY = 0;
+    } else if (anchor) {
+      const bounds = photoViewport.getBoundingClientRect();
+      const x = anchor.clientX - (bounds.left + bounds.width / 2);
+      const y = anchor.clientY - (bounds.top + bounds.height / 2);
+      const ratio = next / photoScale;
+      photoX = x - (x - photoX) * ratio;
+      photoY = y - (y - photoY) * ratio;
+    }
+    photoScale = next;
+    paintPhotoZoom();
+  }
+
+  zoomOut.addEventListener('click', () => setPhotoZoom(photoScale - 0.25));
+  zoomIn.addEventListener('click', () => setPhotoZoom(photoScale + 0.25));
+  byId('loja-photo-zoom-reset').addEventListener('click', () => setPhotoZoom(1));
+  previewImage.addEventListener('load', paintPhotoZoom);
+  new ResizeObserver(paintPhotoZoom).observe(photoViewport);
+
+  photoViewport.addEventListener('wheel', event => {
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? photoViewport.clientHeight : 1;
+    const delta = Math.max(-120, Math.min(120, event.deltaY * unit));
+    setPhotoZoom(photoScale * Math.exp(-delta * 0.0025), event);
+  }, { passive: false });
+  previewImage.addEventListener('dblclick', event => setPhotoZoom(photoScale === 1 ? 2 : 1, event));
+
+  photoViewport.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || photoScale === 1 || photoDrag) return;
+    photoDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, photoX, photoY };
+  });
+  photoViewport.addEventListener('pointermove', event => {
+    if (photoDrag?.id !== event.pointerId) return;
+    if (!photoViewport.hasPointerCapture(event.pointerId)) {
+      if (Math.hypot(event.clientX - photoDrag.x, event.clientY - photoDrag.y) < 3) return;
+      photoViewport.setPointerCapture(event.pointerId);
+      photoViewport.classList.add('is-dragging');
+    }
+    photoX = photoDrag.photoX + event.clientX - photoDrag.x;
+    photoY = photoDrag.photoY + event.clientY - photoDrag.y;
+    paintPhotoZoom();
+  });
+  photoViewport.addEventListener('pointerleave', event => {
+    if (!photoViewport.hasPointerCapture(event.pointerId)) endPhotoDrag(event);
+  });
+  function endPhotoDrag(event) {
+    if (!photoDrag || (event && photoDrag.id !== event.pointerId)) return;
+    const { id } = photoDrag;
+    photoDrag = null;
+    photoViewport.classList.remove('is-dragging');
+    if (photoViewport.hasPointerCapture(id)) photoViewport.releasePointerCapture(id);
+  }
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    photoViewport.addEventListener(type, endPhotoDrag);
+  }
+  photoDialog.addEventListener('close', () => {
+    endPhotoDrag();
+    setPhotoZoom(1);
+    previewImage.removeAttribute('src');
+  });
 
   const photoFeedbacks = new Map();
   for (const productList of [catalogList, list, byId('loja-radar-list')]) {
@@ -1198,7 +1313,7 @@
       image.src = url;
       await image.decode();
       const { naturalWidth: width, naturalHeight: height } = image;
-      const scale = Math.min(1, 360 / Math.max(width, height));
+      const scale = Math.min(1, 1600 / Math.max(width, height));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
@@ -1208,7 +1323,7 @@
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const data = canvas.toDataURL('image/jpeg', 0.78);
+      const data = canvas.toDataURL('image/jpeg', 0.94);
       if (!validPhoto(data)) throw new Error('JPEG inválido');
       return data;
     } finally {
