@@ -1,7 +1,7 @@
 'use strict';
 
 const CACHE_PREFIX = 'jarvis-loja-standalone-';
-const CACHE_NAME = CACHE_PREFIX + 'f8300f4a3d04';
+const CACHE_NAME = CACHE_PREFIX + 'v2';
 const ASSETS = [
   "index.html",
   "style.css",
