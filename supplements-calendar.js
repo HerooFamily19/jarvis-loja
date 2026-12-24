@@ -34,6 +34,9 @@
   const dateKey = date => [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
   const shortDate = date => date.slice(8, 10) + '/' + date.slice(5, 7);
   const nameKey = text => text.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR');
+  const searchKey = text => nameKey(text).normalize('NFD').replace(/\p{M}/gu, '');
+  const validPhoto = value => typeof value === 'string' &&
+    /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(value);
   const eventKey = ({ product, date }) => date + '::' + nameKey(product);
   const cleanEdge = text => text.replace(/^[\s•:;–—-]+|[\s•:;–—-]+$/gu, '');
   const normalizeDate = (year, month, day) => {
@@ -221,7 +224,7 @@
       if (!clean) return true;
       if (event.status === 'promotion') clean.status = 'promotion';
       clean.monthlyValidity ??= event.monthlyValidity;
-      for (const field of ['note', 'promoNote']) {
+      for (const field of ['note', 'promoNote', 'imageData']) {
         if (!clean[field] && event[field]) clean[field] = event[field];
       }
       if (Array.isArray(clean.sourceFiles) || Array.isArray(event.sourceFiles)) {
@@ -336,21 +339,38 @@
         const preferred = repaired.source === 'manual' ? repaired : duplicate;
         existing.set(key, {
           ...preferred,
+          imageData: preferred.imageData || duplicate.imageData || repaired.imageData,
           status: duplicate.status === 'promotion' || repaired.status === 'promotion' ? 'promotion' : preferred.status,
           sourceFiles: [...new Set([...(duplicate.sourceFiles || []), ...(repaired.sourceFiles || [])])]
         });
-      } else existing.set(key, repaired);
+      } else existing.set(key, { ...repaired, imageData: repaired.imageData || duplicate.imageData });
     }
     const targetSource = sourceFile ? fileSource(sourceFile) : null;
     const keepsSource = source => targetSource ? source !== targetSource : appendMode;
     let addedCount = 0, keptCount = 0, updated = 0, removedCount = 0, focusDate;
     const next = new Map();
+    const removedPhotos = new Map();
     for (const [key, event] of existing) {
       const retained = (event.sourceFiles || []).filter(keepsSource);
       if (event.source !== 'notepad' || retained.length || (repairLegacy && !incoming.has(key))) {
         next.set(key, { ...event, sourceFiles: retained.length ? retained : event.sourceFiles });
       }
-      else if (!incoming.has(key) || suppressed.has(key)) removedCount++;
+      else if (!incoming.has(key) || suppressed.has(key)) {
+        removedCount++;
+        if (!incoming.has(key)) {
+          const name = nameKey(event.product);
+          const candidates = removedPhotos.get(name) || [];
+          candidates.push(event);
+          removedPhotos.set(name, candidates);
+        }
+      }
+    }
+    const newCounts = new Map();
+    for (const [key, entry] of incoming) {
+      if (!existing.has(key) && !suppressed.has(key)) {
+        const name = nameKey(entry.product);
+        newCounts.set(name, (newCounts.get(name) || 0) + 1);
+      }
     }
     for (const [key, entry] of incoming) {
       if (suppressed.has(key)) continue;
@@ -366,7 +386,12 @@
         if (event.note !== previous.note || event.promoNote !== previous.promoNote) updated++;
         next.set(key, event);
       } else {
-        next.set(key, { id: crypto.randomUUID(), ...entry });
+        const name = nameKey(entry.product);
+        const candidates = removedPhotos.get(name);
+        const replaced = newCounts.get(name) === 1 && candidates?.length === 1 ? candidates[0] : null;
+        const imageData = replaced?.sourceFiles?.some(source => entry.sourceFiles.includes(source))
+          ? replaced.imageData : undefined;
+        next.set(key, { id: crypto.randomUUID(), ...entry, imageData });
         addedCount++;
       }
     }
@@ -642,6 +667,7 @@
     monthBlocks[1].replaceChildren(...cards.slice(6));
     layoutDirty = true;
     renderProducts();
+    if (catalogDialog.open) renderCatalog();
   }
 
   function monthProducts() {
@@ -654,22 +680,39 @@
     byId('loja-list-title').textContent = selectedDate ? 'Produtos do dia ' + shortDate(selectedDate) :
       'Produtos do mês · ' + monthTitle.format(month);
     byId('loja-clear-day').hidden = !selectedDate;
-    list.replaceChildren(...visible.map(renderEvent));
+    list.replaceChildren(...visible.map(event => renderEvent(event)));
     const empty = byId('loja-event-empty');
     empty.hidden = visible.length > 0;
   }
 
-  function renderEvent(event) {
+  function renderEvent(event, showYear = false) {
     const item = document.createElement('li');
     const heading = document.createElement('strong'), date = document.createElement('time');
     heading.textContent = cleanProduct(event.product);
     date.className = 'loja-product-date';
     date.dateTime = event.date;
-    date.textContent = shortDate(event.date);
+    date.textContent = shortDate(event.date) + (showYear ? '/' + event.date.slice(0, 4) : '');
     item.className = 'loja-product';
+    item.dataset.eventId = event.id;
     const row = document.createElement('div');
     row.className = 'loja-product-row';
-    row.append(date, heading);
+    const hasPhoto = validPhoto(event.imageData);
+    const thumbnail = document.createElement(hasPhoto ? 'button' : 'span');
+    thumbnail.className = 'loja-product-thumbnail';
+    if (hasPhoto) {
+      thumbnail.type = 'button';
+      thumbnail.dataset.eventAction = 'preview';
+      thumbnail.setAttribute('aria-label', 'Ampliar foto de ' + heading.textContent);
+      const image = document.createElement('img');
+      image.src = event.imageData;
+      image.alt = '';
+      image.loading = 'lazy';
+      thumbnail.append(image);
+    } else {
+      thumbnail.textContent = '📦';
+      thumbnail.setAttribute('aria-hidden', 'true');
+    }
+    row.append(thumbnail, date, heading);
     item.append(row);
     const notes = [...new Set([cleanNote(event.note), cleanNote(event.promoNote)].filter(Boolean))];
     if (event.monthlyValidity && !notes.length) notes.push('Validade mensal');
@@ -690,9 +733,13 @@
     remove.title = 'Excluir produto';
     remove.setAttribute('aria-label', 'Excluir ' + event.product + ' de ' + shortDate(event.date));
     remove.dataset.eventAction = 'delete';
-    actions.dataset.eventId = event.id;
-    actions.append(promote, remove);
-    row.append(actions);
+    const photo = document.createElement('button');
+    photo.type = 'button';
+    photo.textContent = '📷 Foto';
+    photo.dataset.eventAction = 'photo';
+    photo.setAttribute('aria-label', 'Adicionar ou trocar foto de ' + heading.textContent);
+    actions.append(photo, promote, remove);
+    item.append(actions);
     return item;
   }
 
@@ -953,8 +1000,22 @@
   function handleEventAction(click) {
     const button = click.target.closest('[data-event-action]');
     if (!button) return;
+    const { eventAction: action } = button.dataset;
+    const id = button.closest('[data-event-id]').dataset.eventId;
     events = loadList(CALENDAR_KEY);
-    const item = events.find(event => event.id === button.parentElement.dataset.eventId);
+    const item = events.find(event => event.id === id);
+    if (item && action === 'photo') {
+      photoTarget = { id, list: click.currentTarget };
+      photoInput.click();
+      return;
+    }
+    if (item && action === 'preview') {
+      if (!validPhoto(item.imageData)) { render(); return; }
+      photoTitle.textContent = cleanProduct(item.product);
+      previewImage.src = item.imageData;
+      photoDialog.showModal();
+      return;
+    }
     if (!item) { render(); return; }
     const deleting = button.dataset.eventAction === 'delete';
     if (deleting) {
@@ -969,9 +1030,13 @@
     saveEvents();
     feedback.textContent = item.product + (deleting ? ' foi excluído do calendário.' :
       item.status === 'promotion' ? ' marcado como em promoção.' : ' marcado como agendado.');
-    if (deleting) byId(click.currentTarget === list ? 'loja-list-title' : 'loja-radar-title').focus();
-    else Array.from(click.currentTarget.querySelectorAll('[data-event-id]'))
-      .find(actions => actions.dataset.eventId === item.id)?.firstElementChild.focus();
+    if (deleting) {
+      const heading = click.currentTarget === catalogList ? catalogTitle :
+        byId(click.currentTarget === list ? 'loja-list-title' : 'loja-radar-title');
+      heading.focus();
+    } else {
+      focusEventAction(click.currentTarget, item.id, 'promotion');
+    }
   }
   list.addEventListener('click', handleEventAction);
   byId('loja-radar-list').addEventListener('click', handleEventAction);
@@ -995,6 +1060,192 @@
   const restoreButton = byId('loja-restore');
   const restoreInput = byId('loja-restore-file');
   const backupKeys = [CALENDAR_KEY, NOTEPAD_KEY, FILES_KEY, EXCLUDED_KEY];
+
+  const catalogStyles = document.createElement('style');
+  catalogStyles.textContent = String.raw`
+    #loja-open-catalog { grid-column: 1 / -1; }
+    #loja-annual-grid #loja-open-catalog {
+      background: #050505; color: #FFFFFF; border: 1px solid #480000;
+    }
+    #loja-annual-grid #loja-open-catalog:is(:hover, :focus-visible) {
+      background: #480000; border-color: #FFFFFF;
+    }
+    #supplements-calendar-workspace #loja-catalog-modal { width: min(560px, calc(100% - 24px)); }
+    .loja-catalog-controls { display: grid; gap: 6px; }
+    .loja-catalog-controls :is(input, select) {
+      box-sizing: border-box; width: 100%; min-width: 0; padding: 8px;
+      background: #050505; color: #FFFFFF; border: 1px solid #480000;
+      border-radius: 6px; font: inherit; color-scheme: dark;
+    }
+    #loja-catalog-list { list-style: none; margin: 6px 0 0; padding: 0; }
+    #loja-catalog-list li { padding: 9px 0; border-bottom: 1px solid #480000; }
+    #supplements-calendar-workspace .loja-product-thumbnail,
+    #supplements-calendar-workspace button.loja-product-thumbnail {
+      box-sizing: border-box; flex: none; width: 44px; height: 44px;
+      min-width: 0; min-height: 0; display: grid; place-items: center;
+      overflow: hidden; padding: 0; background: #050505; color: #FFFFFF;
+      border: 1px solid #480000; border-radius: 6px;
+    }
+    .loja-product-thumbnail img { width: 100%; height: 100%; object-fit: cover; }
+    #supplements-calendar-workspace .loja-product-actions {
+      flex-wrap: wrap; margin-top: 5px; justify-content: flex-end;
+    }
+    #loja-photo-preview img {
+      display: block; max-width: 100%; max-height: 60dvh;
+      margin: auto; border-radius: 6px; object-fit: contain;
+    }
+    .loja-photo-feedback { margin: 0; font-size: 12px; }
+    .loja-photo-feedback:not(:empty) { margin-top: 6px; }
+  `;
+  document.head.append(catalogStyles);
+
+  const catalogButton = document.createElement('button');
+  catalogButton.type = 'button';
+  catalogButton.id = 'loja-open-catalog';
+  catalogButton.className = 'loja-hud-btn';
+  catalogButton.textContent = '📋 Catálogo Geral';
+  catalogButton.setAttribute('aria-haspopup', 'dialog');
+  catalogButton.setAttribute('aria-controls', 'loja-catalog-modal');
+  restoreButton.after(catalogButton);
+
+  workspace.insertAdjacentHTML('beforeend', `
+    <dialog id="loja-catalog-modal" class="loja-dialog" aria-labelledby="loja-catalog-title">
+      <header>
+        <h2 id="loja-catalog-title" tabindex="-1">Catálogo de Produtos</h2>
+        <button type="button" data-loja-catalog-close aria-label="Fechar catálogo">✕</button>
+      </header>
+      <div class="loja-catalog-controls">
+        <input type="search" id="loja-catalog-search" aria-label="Pesquisar produto pelo nome"
+          placeholder="🔍 Pesquisar produto pelo nome..." autofocus>
+        <select id="loja-catalog-sort" aria-label="Ordenar produtos">
+          <option value="date">📅 Data de Validade (Mais próxima)</option>
+          <option value="alpha">🔤 Ordem Alfabética (A → Z)</option>
+        </select>
+      </div>
+      <p id="loja-catalog-empty" role="status" hidden></p>
+      <ul id="loja-catalog-list"></ul>
+    </dialog>
+    <dialog id="loja-photo-preview" class="loja-dialog" aria-labelledby="loja-photo-title">
+      <header>
+        <h2 id="loja-photo-title">Foto do produto</h2>
+        <button type="button" data-loja-catalog-close aria-label="Fechar foto" autofocus>✕</button>
+      </header>
+      <img id="loja-preview-image" alt="Foto ampliada do produto">
+    </dialog>
+    <input id="loja-product-photo-input" type="file" accept="image/*" capture="environment" hidden>
+  `);
+  const catalogDialog = byId('loja-catalog-modal');
+  const catalogTitle = byId('loja-catalog-title');
+  const catalogList = byId('loja-catalog-list');
+  const catalogSearch = byId('loja-catalog-search');
+  const catalogSort = byId('loja-catalog-sort');
+  const catalogEmpty = byId('loja-catalog-empty');
+  const photoDialog = byId('loja-photo-preview');
+  const photoTitle = byId('loja-photo-title');
+  const previewImage = byId('loja-preview-image');
+  const photoInput = byId('loja-product-photo-input');
+  const nameCollator = new Intl.Collator('pt-BR', { sensitivity: 'base' });
+  let photoTarget;
+
+  function renderCatalog() {
+    const query = searchKey(catalogSearch.value);
+    const today = dateKey(new Date());
+    const byName = (a, b) => nameCollator.compare(cleanProduct(a.product), cleanProduct(b.product)) || sorted(a, b);
+    const byExpiry = (a, b) => {
+      const aExpired = a.date < today, bExpired = b.date < today;
+      return Number(aExpired) - Number(bExpired) ||
+        (aExpired ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)) || byName(a, b);
+    };
+    const filtered = events.filter(item => searchKey(cleanProduct(item.product)).includes(query));
+    filtered.sort(catalogSort.value === 'alpha' ? byName : byExpiry);
+    catalogTitle.textContent = 'Catálogo de Produtos (' + (query ? filtered.length + ' de ' : '') + events.length + ')';
+    catalogEmpty.hidden = filtered.length > 0;
+    catalogEmpty.textContent = query ? 'Nenhum produto encontrado.' : 'Nenhum produto cadastrado.';
+    catalogList.replaceChildren(...filtered.map(item => renderEvent(item, true)));
+  }
+
+  catalogButton.addEventListener('click', () => {
+    events = loadList(CALENDAR_KEY);
+    renderCatalog();
+    catalogDialog.showModal();
+  });
+  catalogSearch.addEventListener('input', renderCatalog);
+  catalogSort.addEventListener('change', renderCatalog);
+  catalogList.addEventListener('click', handleEventAction);
+  for (const dialog of [catalogDialog, photoDialog]) {
+    dialog.querySelector('[data-loja-catalog-close]').addEventListener('click', () => dialog.close());
+  }
+  photoDialog.addEventListener('close', () => previewImage.removeAttribute('src'));
+
+  const photoFeedbacks = new Map();
+  for (const productList of [catalogList, list, byId('loja-radar-list')]) {
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    status.className = 'loja-photo-feedback';
+    productList.before(status);
+    photoFeedbacks.set(productList, status);
+  }
+
+  function focusEventAction(productList, id, action) {
+    Array.from(productList.children).find(row => row.dataset.eventId === id)
+      ?.querySelector('[data-event-action="' + action + '"]')?.focus({ preventScroll: true });
+  }
+
+  async function compressProductPhoto(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const { naturalWidth: width, naturalHeight: height } = image;
+      const scale = Math.min(1, 360 / Math.max(width, height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx || !width || !height) throw new Error('Imagem inválida');
+      ctx.fillStyle = '#050505';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const data = canvas.toDataURL('image/jpeg', 0.78);
+      if (!validPhoto(data)) throw new Error('JPEG inválido');
+      return data;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  photoInput.addEventListener('change', async () => {
+    const file = photoInput.files[0], target = photoTarget;
+    photoInput.value = '';
+    photoTarget = null;
+    if (!file || !target) return;
+    const status = photoFeedbacks.get(target.list);
+    status.textContent = 'Preparando foto…';
+    try {
+      const imageData = await compressProductPhoto(file);
+      const current = loadList(CALENDAR_KEY);
+      const item = current.find(event => event.id === target.id);
+      if (!item) {
+        status.textContent = 'O produto mudou ou foi excluído. Abra a lista para selecionar a foto novamente.';
+        return;
+      }
+      item.imageData = imageData;
+      localStorage.setItem(CALENDAR_KEY, JSON.stringify(current));
+      events = current;
+      // Atualiza as listas sem reconstruir os calendários e perder o gatilho de abertura.
+      radar(new Date());
+      renderProducts();
+      if (catalogDialog.open) renderCatalog();
+      if (target.list.closest('dialog').open) focusEventAction(target.list, item.id, 'photo');
+      status.textContent = 'Foto salva para ' + cleanProduct(item.product) + '.';
+    } catch (error) {
+      status.textContent = error.name === 'QuotaExceededError'
+        ? 'Armazenamento cheio. A foto anterior foi mantida.'
+        : 'Não foi possível preparar essa imagem. Tente um arquivo JPG ou PNG.';
+    }
+  });
 
   byId('loja-open-notes').addEventListener('click', () => byId('loja-notes-dialog').showModal());
 
@@ -1043,6 +1294,7 @@
           typeof item.product !== 'string' || !item.product.trim() || !validDate(item.date) ||
           !['scheduled', 'promotion'].includes(item.status) ||
           !['manual', 'notepad'].includes(item.source) ||
+          (item.imageData !== undefined && !validPhoto(item.imageData)) ||
           ['note', 'promoNote', 'sourceFile'].some(key => item[key] !== undefined && typeof item[key] !== 'string') ||
           (item.monthlyValidity !== undefined && typeof item.monthlyValidity !== 'boolean') ||
           (item.sourceFiles !== undefined && (!Array.isArray(item.sourceFiles) ||
