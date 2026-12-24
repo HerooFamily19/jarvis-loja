@@ -50,7 +50,7 @@
   }
 
   function legacyImport(event) {
-    return event.source === 'notepad' && (
+    return event.source === 'notepad' && !event.editedFrom && (
       [event.product, event.note, event.promoNote].some(hasLegacyMonthly) ||
       (event.date.endsWith('-31') && (completeDate.test(event.product) || completeDate.test(event.note || '')))
     );
@@ -437,18 +437,28 @@
 
   async function parseLojaNotepad(raw, { appendMode = false, sourceFile, repairLegacy = false } = {}) {
     const { sources, skipped } = readSources(raw, sourceFile);
+    const stored = pruneLegacyEvents(loadCalendar());
+    migrateSources(localStorage.getItem(NOTEPAD_KEY) || '', stored);
+    // Uma reimportação da linha original continua apontando para o produto corrigido.
+    const editedImports = new Map(stored.filter(event => event.editedFrom)
+      .map(event => [event.editedFrom, event]));
     const incoming = new Map();
     for (const [source, entries] of sources) {
       for (const [key, entry] of entries) {
-        if (!incoming.has(key)) incoming.set(key, { ...entry, sourceFiles: [] });
-        incoming.get(key).sourceFiles.push(source);
+        const edited = editedImports.get(key);
+        const incomingKey = edited ? eventKey(edited) : key;
+        if (!incoming.has(incomingKey)) {
+          incoming.set(incomingKey, {
+            ...entry, product: edited?.product ?? entry.product, date: edited?.date ?? entry.date, sourceFiles: []
+          });
+        }
+        const sourceFiles = incoming.get(incomingKey).sourceFiles;
+        if (!sourceFiles.includes(source)) sourceFiles.push(source);
       }
     }
     const excluded = loadList(EXCLUDED_KEY).map(key => key.replace(/^(\d{4}-\d{2}-\d{2})\|/, '$1::'));
     const suppressed = new Set(sourceFile || appendMode || repairLegacy ? excluded : excluded.filter(key => incoming.has(key)));
 
-    const stored = pruneLegacyEvents(loadCalendar());
-    migrateSources(localStorage.getItem(NOTEPAD_KEY) || '', stored);
     const existing = new Map();
     for (const event of stored) {
       const repaired = repairLegacy ? repairImportedEvent(event, incoming) : event;
@@ -498,7 +508,7 @@
       const sourceFiles = [...new Set([...(next.get(key)?.sourceFiles || []), ...entry.sourceFiles])];
       if (previous) {
         keptCount++;
-        const event = previous.source === 'notepad'
+        const event = previous.source === 'notepad' && !previous.editedFrom
           ? { ...previous, note: entry.note || (repairLegacy ? previous.note : ''),
               promoNote: entry.promoNote || (repairLegacy ? previous.promoNote : ''), monthlyValidity: entry.monthlyValidity, sourceFiles }
           : { ...previous, sourceFiles };
@@ -861,7 +871,13 @@
     photo.textContent = '📷 Foto';
     photo.dataset.eventAction = 'photo';
     photo.setAttribute('aria-label', 'Adicionar ou trocar foto de ' + heading.textContent);
-    actions.append(photo, promote, remove);
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.textContent = '✏️ Editar';
+    edit.dataset.eventAction = 'edit';
+    edit.setAttribute('aria-label', 'Editar ' + heading.textContent);
+    edit.setAttribute('aria-haspopup', 'dialog');
+    actions.append(edit, photo, promote, remove);
     item.append(actions);
     return item;
   }
@@ -1134,6 +1150,10 @@
     const id = button.closest('[data-event-id]').dataset.eventId;
     const productList = click.currentTarget;
     const item = loadCalendar().find(event => event.id === id);
+    if (item && action === 'edit') {
+      openProductEditor(item, productList);
+      return;
+    }
     if (item && action === 'photo') {
       photoTarget = { id, list: productList };
       photoInput.click();
@@ -1156,8 +1176,10 @@
         await saveEvents(deleting ? current.filter(event => event.id !== id) : current);
         if (deleting) {
           const key = eventKey(entry);
-          if (entry.sourceFiles?.length || readNotepad(noteField.value).entries.has(key)) {
-            localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...new Set([...loadList(EXCLUDED_KEY), key])]));
+          if (entry.editedFrom || entry.sourceFiles?.length || readNotepad(noteField.value).entries.has(key)) {
+            const excluded = new Set([...loadList(EXCLUDED_KEY), key]);
+            if (entry.editedFrom) excluded.add(entry.editedFrom);
+            localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...excluded]));
           }
           const heading = productList === catalogList ? catalogTitle :
             byId(productList === list ? 'loja-list-title' : 'loja-radar-title');
@@ -1224,6 +1246,23 @@
     #supplements-calendar-workspace .loja-product-actions {
       flex-wrap: wrap; margin-top: 5px; justify-content: flex-end;
     }
+    #supplements-calendar-workspace [data-event-action="edit"] {
+      background: rgba(72, 0, 0, 0.35); border: 1px solid #480000; color: #FFFFFF;
+      border-radius: 6px; padding: 5px 9px; font-size: 12px; cursor: pointer;
+    }
+    #supplements-calendar-workspace #loja-edit-modal {
+      background: #050505; border: 1px solid #480000; color: #FFFFFF;
+    }
+    #loja-edit-form, #loja-edit-form label { display: grid; gap: 6px; }
+    #loja-edit-form { gap: 10px; }
+    #loja-edit-form input {
+      box-sizing: border-box; width: 100%; min-width: 0; padding: 8px;
+      background: #050505; color: #FFFFFF; border: 1px solid #480000;
+      border-radius: 6px; font: inherit; color-scheme: dark;
+    }
+    #loja-edit-form input:focus-visible { outline: 2px solid #FFFFFF; }
+    #loja-edit-save { justify-self: start; }
+    #loja-edit-feedback { margin: 0; font-size: 12px; }
     #supplements-calendar-workspace #loja-photo-preview {
       width: min(860px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
     }
@@ -1299,6 +1338,19 @@
       <div id="loja-photo-viewport">
         <img id="loja-preview-image" alt="Foto ampliada do produto" draggable="false">
       </div>
+    </dialog>
+    <dialog id="loja-edit-modal" class="loja-dialog" aria-labelledby="loja-edit-title">
+      <header>
+        <h2 id="loja-edit-title">Editar produto</h2>
+        <button type="button" id="loja-edit-close" aria-label="Fechar editor">✕</button>
+      </header>
+      <form id="loja-edit-form">
+        <label>Produto / Quantidade<input id="loja-edit-product" type="text" required autofocus></label>
+        <label>Data de Validade<input id="loja-edit-date" type="date" min="1000-01-01" max="9999-12-31" required></label>
+        <label>Observação / Promoção<input id="loja-edit-note" type="text"></label>
+        <button type="submit" id="loja-edit-save" class="loja-primary">💾 Salvar Alterações</button>
+        <p id="loja-edit-feedback" role="status"></p>
+      </form>
     </dialog>
     <input id="loja-product-photo-input" type="file" accept="image/*" capture="environment" hidden>
   `);
@@ -1436,9 +1488,84 @@
   }
 
   function focusEventAction(productList, id, action) {
-    Array.from(productList.children).find(row => row.dataset.eventId === id)
-      ?.querySelector('[data-event-action="' + action + '"]')?.focus({ preventScroll: true });
+    const button = Array.from(productList.children).find(row => row.dataset.eventId === id)
+      ?.querySelector('[data-event-action="' + action + '"]');
+    button?.focus({ preventScroll: true });
+    return Boolean(button);
   }
+
+  const editDialog = byId('loja-edit-modal');
+  const editForm = byId('loja-edit-form');
+  const editProduct = byId('loja-edit-product');
+  const editDate = byId('loja-edit-date');
+  const editNote = byId('loja-edit-note');
+  const editSave = byId('loja-edit-save');
+  const editFeedback = byId('loja-edit-feedback');
+  const editClose = byId('loja-edit-close');
+  let editTarget;
+
+  function openProductEditor(item, productList) {
+    editTarget = { id: item.id, list: productList };
+    editProduct.value = item.product;
+    editDate.value = item.date;
+    editNote.value = item.note || item.promoNote || '';
+    editFeedback.textContent = '';
+    editDialog.showModal();
+  }
+
+  editClose.addEventListener('click', () => editDialog.close());
+  editDialog.addEventListener('cancel', event => {
+    if (editSave.disabled) event.preventDefault();
+  });
+  editDialog.addEventListener('close', () => {
+    if (editDialog.open || !editTarget) return;
+    const { id, list: productList } = editTarget;
+    editTarget = null;
+    if (!focusEventAction(productList, id, 'edit')) {
+      productList.closest('dialog')?.querySelector('h2')?.focus({ preventScroll: true });
+    }
+  });
+
+  editForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!editTarget || editSave.disabled) return;
+    const { id, list: productList } = editTarget;
+    const product = editProduct.value.trim(), date = editDate.value, note = editNote.value.trim();
+    const [year, monthNumber, day] = date.split('-').map(Number);
+    if (!product || normalizeDate(year, monthNumber, day) !== date) {
+      editFeedback.textContent = 'Preencha o produto e uma data válida.';
+      return;
+    }
+    editSave.disabled = editClose.disabled = true;
+    try {
+      await queueCalendar(async () => {
+        const current = loadCalendar();
+        const item = current.find(entry => entry.id === id);
+        if (!item) {
+          editFeedback.textContent = 'Este produto já foi excluído ou substituído.';
+          return;
+        }
+        const newKey = eventKey({ product, date });
+        if (current.some(entry => entry.id !== id &&
+            (eventKey(entry) === newKey || entry.editedFrom === newKey))) {
+          editFeedback.textContent = 'Esse produto já está cadastrado para ' + shortDate(date) + '.';
+          return;
+        }
+        if (item.source === 'notepad') item.editedFrom ??= eventKey(item);
+        if (date !== item.date) item.monthlyValidity = false;
+        Object.assign(item, { product, date, note, promoNote: note });
+        await saveEvents(current);
+        const message = 'Alterações salvas para ' + product + '.';
+        feedback.textContent = message;
+        photoFeedbacks.get(productList).textContent = message;
+        editDialog.close();
+      });
+    } catch (error) {
+      editFeedback.textContent = 'Não foi possível salvar as alterações: ' + error.message;
+    } finally {
+      editSave.disabled = editClose.disabled = false;
+    }
+  });
 
   async function readProductImage(file) {
     if (typeof createImageBitmap === 'function') {
@@ -1589,7 +1716,7 @@
           !['scheduled', 'promotion'].includes(item.status) ||
           !['manual', 'notepad'].includes(item.source) ||
           (item.imageData !== undefined && !validPhoto(item.imageData)) ||
-          ['note', 'promoNote', 'sourceFile'].some(key => item[key] !== undefined && typeof item[key] !== 'string') ||
+          ['note', 'promoNote', 'sourceFile', 'editedFrom'].some(key => item[key] !== undefined && typeof item[key] !== 'string') ||
           (item.monthlyValidity !== undefined && typeof item.monthlyValidity !== 'boolean') ||
           (item.sourceFiles !== undefined && (!Array.isArray(item.sourceFiles) ||
             !item.sourceFiles.every(source => typeof source === 'string')))) return false;
