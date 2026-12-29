@@ -801,6 +801,7 @@
     layoutDirty = true;
     renderProducts();
     if (catalogDialog.open) renderCatalog();
+    renderQuickSearch();
   }
 
   function monthProducts() {
@@ -818,7 +819,7 @@
     empty.hidden = visible.length > 0;
   }
 
-  function renderEvent(event, showYear = false) {
+  function renderEvent(event, showYear = false, quick = false) {
     const item = document.createElement('li');
     const heading = document.createElement('strong'), date = document.createElement('time');
     heading.textContent = cleanProduct(event.product);
@@ -877,7 +878,8 @@
     edit.dataset.eventAction = 'edit';
     edit.setAttribute('aria-label', 'Editar ' + heading.textContent);
     edit.setAttribute('aria-haspopup', 'dialog');
-    actions.append(edit, photo, promote, remove);
+    actions.append(edit, photo);
+    if (!quick) actions.append(promote, remove);
     item.append(actions);
     return item;
   }
@@ -1084,6 +1086,7 @@
       month.getFullYear() === today.getFullYear() && month.getMonth() === today.getMonth() ? today :
         new Date(month.getFullYear(), month.getMonth(), 1));
     formFeedback.textContent = '';
+    clearAddPhoto();
     addDialog.showModal();
   });
   byId('loja-open-products').addEventListener('click', event => {
@@ -1115,6 +1118,7 @@
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    if (addSave.disabled) return;
     const product = byId('loja-event-product').value.trim();
     const date = byId('loja-event-date').value;
     const [year, m, day] = date.split('-').map(Number);
@@ -1123,6 +1127,8 @@
       return;
     }
     const entry = { product, date, note: byId('loja-event-note').value.trim(), status: 'scheduled', source: 'manual' };
+    if (addPhotoData) entry.imageData = addPhotoData;
+    addingProduct = addSave.disabled = addPhotoButton.disabled = addPhotoRemove.disabled = true;
     try {
       await queueCalendar(async () => {
         const current = loadCalendar();
@@ -1140,6 +1146,8 @@
       });
     } catch (error) {
       formFeedback.textContent = 'Falha ao agendar: ' + error.message;
+    } finally {
+      addingProduct = addSave.disabled = addPhotoButton.disabled = addPhotoRemove.disabled = false;
     }
   });
 
@@ -1219,6 +1227,41 @@
 
   const catalogStyles = document.createElement('style');
   catalogStyles.textContent = String.raw`
+    #loja-bottom-hud-bar {
+      position: relative; z-index: 30; flex: none; box-sizing: border-box;
+      height: 44px; background: rgba(5, 5, 5, .94); border: 1px solid #480000;
+      border-radius: 8px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+    }
+    #loja-quick-search-input {
+      flex: 1; min-width: 0; background: transparent; border: none;
+      color: #FFFFFF; outline: none; font: inherit;
+    }
+    #loja-bottom-hud-bar:focus-within { border-color: #FFFFFF; }
+    #loja-bottom-hud-bar [hidden] { display: none !important; }
+    #loja-bottom-hud-bar .loja-hud-icon {
+      width: 32px; height: 32px; display: grid; place-items: center;
+      padding: 0; flex: none;
+    }
+    #loja-bottom-hud-bar .loja-hud-popover {
+      box-sizing: border-box; position: absolute; bottom: calc(100% + 6px);
+      width: min(340px, 100%); max-height: min(70vh, calc(100dvh - 66px));
+      overflow: auto; background: #050505; border: 1px solid #480000;
+      border-radius: 8px; padding: 8px; color: #FFFFFF;
+    }
+    #loja-quick-search-drawer { left: 0; }
+    #loja-quick-filters, #loja-share-fallback { right: 0; }
+    #loja-bottom-hud-bar #loja-quick-filters { width: min(250px, 100%); }
+    #loja-quick-filters label { display: grid; gap: 4px; margin: 4px 0 8px; }
+    #loja-quick-filters select, #loja-share-text {
+      box-sizing: border-box; width: 100%; color: #FFFFFF; font: inherit; color-scheme: dark;
+      background: #050505; border: 1px solid #480000; border-radius: 6px; padding: 6px;
+    }
+    #loja-quick-list, #loja-share-downloads { list-style: none; padding: 0; margin: 0; }
+    #loja-quick-list > li { padding: 7px 0; border-bottom: 1px solid #480000; }
+    #loja-share-downloads a { display: block; margin-top: 6px; color: #FFFFFF; overflow-wrap: anywhere; }
+    #loja-add-photo-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    #loja-add-photo-preview { object-fit: cover; border: 1px solid #480000; border-radius: 6px; }
+    #loja-add-photo-status { flex-basis: 100%; }
     #loja-open-catalog { grid-column: 1 / -1; }
     #loja-annual-grid #loja-open-catalog {
       background: #050505; color: #FFFFFF; border: 1px solid #480000;
@@ -1308,6 +1351,39 @@
   restoreButton.after(catalogButton);
 
   workspace.insertAdjacentHTML('beforeend', `
+    <div id="loja-bottom-hud-bar" role="search" aria-label="Busca e filtros da Loja">
+      <input type="search" id="loja-quick-search-input" placeholder="🔍 Pesquisar produto..."
+        aria-label="Pesquisar produto" aria-controls="loja-quick-search-drawer">
+      <button type="button" class="loja-hud-icon" id="loja-quick-filter-btn"
+        title="Filtrar por mês e ordem" aria-label="Filtrar por mês e ordem"
+        aria-expanded="false" aria-controls="loja-quick-filters">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M3 4h18l-7 8v6l-4 2v-8z"/>
+        </svg>
+      </button>
+      <button type="button" class="loja-hud-icon" id="loja-share-group-btn"
+        title="Enviar produtos e fotos do mês no grupo" aria-label="Enviar produtos e fotos do mês no grupo">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M22 2 9 15M22 2l-6 20-7-7-7-7z"/>
+        </svg>
+      </button>
+      <section id="loja-quick-search-drawer" class="loja-hud-popover" aria-label="Resultados da busca" hidden>
+        <p id="loja-quick-status" role="status" hidden></p>
+        <ul id="loja-quick-list"></ul>
+      </section>
+      <section id="loja-quick-filters" class="loja-hud-popover" aria-label="Filtros de produtos" hidden>
+        <label>Mês<select id="loja-filter-month"><option value="">Todos os meses</option></select></label>
+        <label>Ordenação<select id="loja-filter-sort">
+          <option value="date">Data de Validade</option>
+          <option value="alpha">Ordem Alfabética A–Z</option>
+        </select></label>
+      </section>
+      <section id="loja-share-fallback" class="loja-hud-popover" aria-label="Lista para compartilhar" hidden>
+        <p id="loja-share-status" role="status"></p>
+        <textarea id="loja-share-text" rows="4" aria-label="Texto para colar no grupo" readonly></textarea>
+        <ul id="loja-share-downloads"></ul>
+      </section>
+    </div>
     <dialog id="loja-catalog-modal" class="loja-dialog" aria-labelledby="loja-catalog-title">
       <header>
         <h2 id="loja-catalog-title" tabindex="-1">Catálogo de Produtos</h2>
@@ -1354,6 +1430,15 @@
     </dialog>
     <input id="loja-product-photo-input" type="file" accept="image/*" capture="environment" hidden>
   `);
+  byId('loja-event-note').closest('label').insertAdjacentHTML('afterend', `
+    <div id="loja-add-photo-controls">
+      <input type="file" id="loja-add-photo-input" accept="image/*" capture="environment" hidden>
+      <button type="button" id="loja-add-photo-btn">📷 Anexar / Tirar Foto</button>
+      <img id="loja-add-photo-preview" width="44" height="44" alt="Foto para o novo produto" hidden>
+      <button type="button" id="loja-add-photo-remove" hidden>Remover foto</button>
+      <p id="loja-add-photo-status" class="loja-photo-feedback" role="status"></p>
+    </div>
+  `);
   const catalogDialog = byId('loja-catalog-modal');
   const catalogTitle = byId('loja-catalog-title');
   const catalogList = byId('loja-catalog-list');
@@ -1367,8 +1452,8 @@
   const nameCollator = new Intl.Collator('pt-BR', { sensitivity: 'base' });
   let photoTarget;
 
-  function renderCatalog() {
-    const query = searchKey(catalogSearch.value);
+  function filteredProducts(query) {
+    const monthKey = filterMonth.value ? month.getFullYear() + '-' + filterMonth.value : '';
     const today = dateKey(new Date());
     const byName = (a, b) => nameCollator.compare(cleanProduct(a.product), cleanProduct(b.product)) || sorted(a, b);
     const byExpiry = (a, b) => {
@@ -1376,11 +1461,18 @@
       return Number(aExpired) - Number(bExpired) ||
         (aExpired ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)) || byName(a, b);
     };
-    const filtered = events.filter(item => searchKey(cleanProduct(item.product)).includes(query));
-    filtered.sort(catalogSort.value === 'alpha' ? byName : byExpiry);
-    catalogTitle.textContent = 'Catálogo de Produtos (' + (query ? filtered.length + ' de ' : '') + events.length + ')';
+    return events.filter(item => (!monthKey || item.date.startsWith(monthKey)) &&
+      searchKey(cleanProduct(item.product)).includes(query))
+      .sort(filterSort.value === 'alpha' ? byName : byExpiry);
+  }
+
+  function renderCatalog() {
+    const query = searchKey(catalogSearch.value);
+    const filtered = filteredProducts(query);
+    catalogTitle.textContent = 'Catálogo de Produtos (' +
+      (query || filterMonth.value ? filtered.length + ' de ' : '') + events.length + ')';
     catalogEmpty.hidden = filtered.length > 0;
-    catalogEmpty.textContent = query ? 'Nenhum produto encontrado.' : 'Nenhum produto cadastrado.';
+    catalogEmpty.textContent = query || filterMonth.value ? 'Nenhum produto encontrado.' : 'Nenhum produto cadastrado.';
     catalogList.replaceChildren(...filtered.map(item => renderEvent(item, true)));
   }
 
@@ -1390,7 +1482,10 @@
     catalogDialog.showModal();
   });
   catalogSearch.addEventListener('input', renderCatalog);
-  catalogSort.addEventListener('change', renderCatalog);
+  catalogSort.addEventListener('change', () => {
+    filterSort.value = catalogSort.value;
+    updateHudFilters();
+  });
   catalogList.addEventListener('click', handleEventAction);
   for (const dialog of [catalogDialog, photoDialog]) {
     dialog.querySelector('[data-loja-catalog-close]').addEventListener('click', () => dialog.close());
@@ -1478,8 +1573,159 @@
     previewImage.removeAttribute('src');
   });
 
+  const hud = byId('loja-bottom-hud-bar');
+  const quickInput = byId('loja-quick-search-input');
+  const quickDrawer = byId('loja-quick-search-drawer');
+  const quickList = byId('loja-quick-list');
+  const quickStatus = byId('loja-quick-status');
+  const filterButton = byId('loja-quick-filter-btn');
+  const filterPopover = byId('loja-quick-filters');
+  const filterMonth = byId('loja-filter-month');
+  const filterSort = byId('loja-filter-sort');
+  const shareButton = byId('loja-share-group-btn');
+  const sharePopover = byId('loja-share-fallback');
+  const shareStatus = byId('loja-share-status');
+  const shareText = byId('loja-share-text');
+  const shareDownloads = byId('loja-share-downloads');
+
+  months.forEach((name, index) => {
+    const option = document.createElement('option');
+    option.value = pad(index + 1);
+    option.textContent = name[0].toLocaleUpperCase('pt-BR') + name.slice(1);
+    filterMonth.append(option);
+  });
+
+  function showHudPanel(panel) {
+    for (const popover of [quickDrawer, filterPopover, sharePopover]) {
+      popover.hidden = popover !== panel;
+    }
+    filterButton.setAttribute('aria-expanded', String(!filterPopover.hidden));
+  }
+
+  function renderQuickSearch() {
+    if (quickDrawer.hidden) return;
+    const query = searchKey(quickInput.value);
+    const matching = filteredProducts(query);
+    quickStatus.hidden = matching.length > 0;
+    quickStatus.textContent = 'Nenhum produto encontrado.';
+    quickList.replaceChildren(...matching.map(item => renderEvent(item, true, true)));
+  }
+
+  function openQuickSearch() {
+    events = loadCalendar();
+    showHudPanel(quickDrawer);
+    renderQuickSearch();
+  }
+
+  function updateHudFilters() {
+    catalogSort.value = filterSort.value;
+    renderQuickSearch();
+    renderCatalog();
+  }
+
+  quickInput.addEventListener('focus', openQuickSearch);
+  quickInput.addEventListener('input', openQuickSearch);
+  quickInput.addEventListener('click', openQuickSearch);
+  quickList.addEventListener('click', handleEventAction);
+  filterButton.addEventListener('click', () => {
+    showHudPanel(filterPopover.hidden ? filterPopover : null);
+    if (!filterPopover.hidden) filterMonth.focus();
+  });
+  filterMonth.addEventListener('change', updateHudFilters);
+  filterSort.addEventListener('change', updateHudFilters);
+  document.addEventListener('click', event => {
+    if (!hud.contains(event.target) && !event.target.closest('.loja-dialog') && !workspace.querySelector('dialog[open]')) {
+      showHudPanel(null);
+    }
+  });
+  hud.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || [quickDrawer, filterPopover, sharePopover].every(popover => popover.hidden)) return;
+    event.preventDefault();
+    if (!filterPopover.hidden) filterButton.focus();
+    if (!sharePopover.hidden) shareButton.focus();
+    showHudPanel(null);
+  });
+
+  function monthSharePayload() {
+    const monthKey = month.getFullYear() + '-' + (filterMonth.value || pad(month.getMonth() + 1));
+    // loadCalendar usa as imagens carregadas do IndexedDB. Isso mantém o clique
+    // ativo até navigator.share(), inclusive em dispositivos que exigem gesto.
+    const products = loadCalendar().filter(item => item.date.startsWith(monthKey)).sort(sorted);
+    const text = products.map(item => '• ' + shortDate(item.date) + ' — ' + cleanProduct(item.product)).join('\n');
+    const files = products.flatMap((item, index) => {
+      if (!validPhoto(item.imageData)) {
+        if (item.hasImage) throw new Error('Foto indisponível para ' + item.product + '. Aguarde o carregamento ou reabra a Loja.');
+        return [];
+      }
+      const bytes = Uint8Array.from(atob(item.imageData.split(',')[1]), character => character.charCodeAt(0));
+      const name = searchKey(cleanProduct(item.product)).replace(/[^a-z0-9]+/g, '-').slice(0, 64);
+      return [new File([bytes], (index + 1) + '-' + (name || 'produto') + '.jpg', { type: 'image/jpeg' })];
+    });
+    return { title: 'Produtos do Mês', text, files };
+  }
+
+  async function downloadSharedProducts({ text, files }) {
+    shareText.value = text;
+    shareStatus.textContent = 'Preparando a cópia e os downloads…';
+    showHudPanel(sharePopover);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      shareText.focus();
+      shareText.select();
+      try { copied = document.execCommand('copy'); } catch { /* O texto fica selecionado para cópia manual. */ }
+    }
+
+    const links = files.map(file => {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(file);
+      link.href = url;
+      link.download = file.name;
+      link.textContent = file.name;
+      item.append(link);
+      return { item, link };
+    });
+    for (const old of shareDownloads.querySelectorAll('a')) URL.revokeObjectURL(old.href);
+    shareDownloads.replaceChildren(...links.map(entry => entry.item));
+    for (const { link } of links) link.click();
+    shareStatus.textContent = (copied ? 'Lista copiada.' : 'Copie o texto selecionado para colar no grupo.') +
+      (links.length ? ' Downloads solicitados. Se o navegador bloquear algum, use os links abaixo.' : '');
+  }
+
+  shareButton.addEventListener('click', async () => {
+    if (shareButton.disabled) return;
+    shareButton.disabled = true;
+    try {
+      const payload = monthSharePayload();
+      if (!payload.text) {
+        showHudPanel(null);
+        feedback.textContent = 'Nenhum produto cadastrado no mês selecionado.';
+        return;
+      }
+      const canShare = typeof navigator.share === 'function' &&
+        (payload.files.length === 0 || navigator.canShare?.({ files: payload.files }));
+      if (canShare) {
+        try {
+          showHudPanel(null);
+          await navigator.share(payload.files.length ? payload : { title: payload.title, text: payload.text });
+          return;
+        } catch (error) {
+          if (error.name === 'AbortError') return;
+        }
+      }
+      await downloadSharedProducts(payload);
+    } catch (error) {
+      feedback.textContent = 'Não foi possível preparar o compartilhamento: ' + error.message;
+    } finally {
+      shareButton.disabled = false;
+    }
+  });
+
   const photoFeedbacks = new Map();
-  for (const productList of [catalogList, list, byId('loja-radar-list')]) {
+  for (const productList of [catalogList, list, byId('loja-radar-list'), quickList]) {
     const status = document.createElement('p');
     status.setAttribute('role', 'status');
     status.className = 'loja-photo-feedback';
@@ -1522,7 +1768,8 @@
     const { id, list: productList } = editTarget;
     editTarget = null;
     if (!focusEventAction(productList, id, 'edit')) {
-      productList.closest('dialog')?.querySelector('h2')?.focus({ preventScroll: true });
+      if (productList === quickList && !quickDrawer.hidden) quickInput.focus({ preventScroll: true });
+      else productList.closest('dialog')?.querySelector('h2')?.focus({ preventScroll: true });
     }
   });
 
@@ -1615,6 +1862,55 @@
     }
   }
 
+  const addPhotoInput = byId('loja-add-photo-input');
+  const addPhotoButton = byId('loja-add-photo-btn');
+  const addPhotoRemove = byId('loja-add-photo-remove');
+  const addPhotoPreview = byId('loja-add-photo-preview');
+  const addPhotoStatus = byId('loja-add-photo-status');
+  const addSave = form.querySelector('button[type="submit"]');
+  let addPhotoData;
+  let addPhotoRevision = 0;
+  let addingProduct = false;
+
+  function clearAddPhoto() {
+    addPhotoRevision++;
+    addPhotoData = undefined;
+    addPhotoInput.value = '';
+    addPhotoPreview.removeAttribute('src');
+    addPhotoPreview.hidden = addPhotoRemove.hidden = true;
+    addPhotoStatus.textContent = '';
+    addSave.disabled = addingProduct;
+  }
+
+  addPhotoButton.addEventListener('click', () => addPhotoInput.click());
+  addPhotoRemove.addEventListener('click', clearAddPhoto);
+  form.addEventListener('reset', clearAddPhoto);
+  addDialog.addEventListener('close', () => {
+    if (!addDialog.open) clearAddPhoto();
+  });
+  addPhotoInput.addEventListener('change', async () => {
+    const file = addPhotoInput.files[0];
+    addPhotoInput.value = '';
+    if (!file || addingProduct) return;
+    const revision = ++addPhotoRevision;
+    addSave.disabled = true;
+    addPhotoStatus.textContent = 'Preparando foto…';
+    try {
+      const imageData = await compressProductPhoto(file);
+      if (revision !== addPhotoRevision) return;
+      addPhotoData = imageData;
+      addPhotoPreview.src = imageData;
+      addPhotoPreview.hidden = addPhotoRemove.hidden = false;
+      addPhotoStatus.textContent = '';
+    } catch {
+      if (revision === addPhotoRevision) {
+        addPhotoStatus.textContent = 'Não foi possível ler a foto. Tente JPEG, PNG ou WebP.';
+      }
+    } finally {
+      if (revision === addPhotoRevision) addSave.disabled = addingProduct;
+    }
+  });
+
   photoInput.addEventListener('change', async () => {
     const file = photoInput.files[0], target = photoTarget;
     photoInput.value = '';
@@ -1644,7 +1940,10 @@
         radar(new Date());
         renderProducts();
         if (catalogDialog.open) renderCatalog();
-        if (target.list.closest('dialog').open) focusEventAction(target.list, item.id, 'photo');
+        renderQuickSearch();
+        if (target.list === quickList ? !quickDrawer.hidden : target.list.closest('dialog')?.open) {
+          focusEventAction(target.list, item.id, 'photo');
+        }
         status.textContent = 'Foto salva para ' + cleanProduct(item.product) + '.';
       });
     } catch (error) {
@@ -1681,7 +1980,9 @@
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        feedback.textContent = 'Backup baixado como jarvis-loja-backup.json.';
+        const products = backup[CALENDAR_KEY];
+        const photoCount = products.filter(item => validPhoto(item.imageData)).length;
+        feedback.textContent = 'Backup baixado: ' + products.length + ' produto(s) e ' + photoCount + ' foto(s).';
       });
     } catch (error) {
       feedback.textContent = 'Falha ao gerar backup: ' + error.message;
