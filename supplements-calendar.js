@@ -845,6 +845,14 @@
       thumbnail.textContent = '📦';
       thumbnail.setAttribute('aria-hidden', 'true');
     }
+    if (inCatalog) {
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.className = 'loja-select-cb';
+      checkbox.checked = catalogSelection.has(event.id);
+      checkbox.setAttribute('aria-label', 'Selecionar ' + heading.textContent + ', validade ' + date.textContent);
+      row.append(checkbox);
+    }
     row.append(thumbnail, date, heading);
     item.append(row);
     const notes = [...new Set([cleanNote(event.note), cleanNote(event.promoNote)].filter(Boolean))];
@@ -1245,6 +1253,26 @@
       display: flex; flex-direction: column; max-height: calc(min(75dvh, 600px) - 2px);
     }
     #loja-catalog-modal header { flex: none; margin: 0; padding: 12px 16px; }
+    #loja-catalog-modal .loja-selection-controls {
+      display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+      padding: 0 16px 8px; font-size: 12px;
+    }
+    #loja-catalog-modal .loja-select-cb {
+      flex: none; width: 17px; height: 17px; margin: 0; accent-color: #8A0000; cursor: pointer;
+    }
+    #supplements-calendar-workspace #loja-batch-send {
+      background: #480000; border: 1px solid #FFFFFF; color: #FFFFFF; white-space: normal;
+    }
+    #loja-catalog-modal .loja-catalog-footer { flex-wrap: wrap; }
+    #loja-batch-dialog textarea {
+      width: 100%; color: #FFFFFF; background: #050505; border: 1px solid #480000;
+      border-radius: 6px; padding: 8px; font: inherit;
+    }
+    #loja-batch-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    #loja-batch-photos { list-style: none; margin: 8px 0 0; padding: 0; }
+    #loja-batch-photos li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #480000; }
+    #loja-batch-photos strong { flex: 1; min-width: 100px; overflow-wrap: anywhere; }
+    #loja-batch-photos .loja-product-thumbnail { width: 44px; height: 44px; }
     #loja-catalog-modal .loja-catalog-body { min-height: 0; overflow: auto; padding: 0 16px; }
     #loja-group-notice {
       flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto;
@@ -1371,6 +1399,11 @@
           <h2 id="loja-catalog-title" tabindex="-1">Catálogo de Produtos</h2>
           <button type="button" data-loja-catalog-close aria-label="Fechar catálogo" autofocus>✕</button>
         </header>
+        <div class="loja-selection-controls">
+          <button type="button" id="loja-catalog-select-all" aria-pressed="false">☑️ Selecionar Todos</button>
+          <span id="loja-catalog-selected-count" role="status">0 selecionados</span>
+          <span id="loja-catalog-batch-status" role="status"></span>
+        </div>
         <div id="loja-group-notice" hidden>
           <p id="loja-group-status" role="status"></p>
           <button type="button" id="loja-group-copy-text" hidden>📋 Copiar Texto</button>
@@ -1392,6 +1425,7 @@
           </select></label>
         </section>
         <footer class="loja-catalog-footer" aria-label="Ações do catálogo">
+          <button type="button" id="loja-batch-send" hidden>📲 Enviar Selecionados (0)</button>
           <p id="loja-catalog-pdf-status" role="status"></p>
           <button type="button" class="loja-catalog-icon" id="loja-share-group-btn"
             title="Gerar PDF dos produtos filtrados" aria-label="Gerar PDF dos produtos filtrados">
@@ -1418,6 +1452,20 @@
           </button>
         </footer>
       </div>
+    </dialog>
+    <dialog id="loja-batch-dialog" class="loja-dialog" aria-labelledby="loja-batch-title">
+      <header>
+        <h2 id="loja-batch-title">Enviar selecionados</h2>
+        <button type="button" id="loja-batch-close" aria-label="Fechar envio em lote" autofocus>✕</button>
+      </header>
+      <p id="loja-batch-feedback" role="status"></p>
+      <textarea id="loja-batch-manual" aria-label="Lista para copiar no WhatsApp" rows="3" readonly hidden></textarea>
+      <div id="loja-batch-actions">
+        <button type="button" id="loja-batch-copy-text">📋 Copiar lista</button>
+        <button type="button" id="loja-batch-copy-grid">🖼 Copiar Imagem Única (Grade com Todos)</button>
+        <button type="button" id="loja-batch-retry-share" hidden>Compartilhar fotos e texto</button>
+      </div>
+      <ul id="loja-batch-photos"></ul>
     </dialog>
     <dialog id="loja-photo-preview" class="loja-dialog" aria-labelledby="loja-photo-title">
       <header>
@@ -1470,8 +1518,45 @@
   const nameCollator = new Intl.Collator('pt-BR', { sensitivity: 'base' });
   let photoTarget;
 
-  function filteredProducts(query) {
-    const monthKey = filterMonth.value ? month.getFullYear() + '-' + filterMonth.value : '';
+  const catalogSelectAll = byId('loja-catalog-select-all');
+  const catalogSelectedCount = byId('loja-catalog-selected-count');
+  const batchSend = byId('loja-batch-send');
+  const catalogBatchStatus = byId('loja-catalog-batch-status');
+  const catalogSelection = new Set();
+  let visibleCatalogIds = [];
+  let busyBatch = false;
+
+  function updateCatalogSelection() {
+    const count = catalogSelection.size;
+    const allVisible = visibleCatalogIds.length > 0 && visibleCatalogIds.every(id => catalogSelection.has(id));
+    catalogSelectAll.disabled = !visibleCatalogIds.length;
+    catalogSelectAll.textContent = allVisible ? '☑️ Desmarcar Todos' : '☑️ Selecionar Todos';
+    catalogSelectAll.setAttribute('aria-pressed', String(allVisible));
+    catalogSelectedCount.textContent = count + (count === 1 ? ' selecionado' : ' selecionados');
+    batchSend.hidden = count === 0;
+    batchSend.disabled = busyBatch;
+    batchSend.textContent = '📲 Enviar Selecionados (' + count + ')';
+  }
+
+  catalogList.addEventListener('change', change => {
+    const checkbox = change.target;
+    if (!checkbox.matches('.loja-select-cb')) return;
+    const id = checkbox.closest('[data-event-id]').dataset.eventId;
+    if (checkbox.checked) catalogSelection.add(id);
+    else catalogSelection.delete(id);
+    updateCatalogSelection();
+  });
+  catalogSelectAll.addEventListener('click', () => {
+    const allVisible = visibleCatalogIds.every(id => catalogSelection.has(id));
+    for (const id of visibleCatalogIds) {
+      if (allVisible) catalogSelection.delete(id);
+      else catalogSelection.add(id);
+    }
+    renderCatalog();
+  });
+
+  function filteredProducts(query, allMonths = false) {
+    const monthKey = !allMonths && filterMonth.value ? month.getFullYear() + '-' + filterMonth.value : '';
     const today = dateKey(new Date());
     const byName = (a, b) => nameCollator.compare(cleanProduct(a.product), cleanProduct(b.product)) || sorted(a, b);
     const byExpiry = (a, b) => {
@@ -1491,7 +1576,13 @@
       (query || filterMonth.value ? filtered.length + ' de ' : '') + events.length + ')';
     catalogEmpty.hidden = filtered.length > 0;
     catalogEmpty.textContent = query || filterMonth.value ? 'Nenhum produto encontrado.' : 'Nenhum produto cadastrado.';
+    const existingIds = new Set(events.map(item => item.id));
+    for (const id of catalogSelection) {
+      if (!existingIds.has(id)) catalogSelection.delete(id);
+    }
+    visibleCatalogIds = filtered.map(item => item.id);
     catalogList.replaceChildren(...filtered.map(item => renderEvent(item, true, true)));
+    updateCatalogSelection();
   }
 
   catalogButton.addEventListener('click', () => {
@@ -1837,8 +1928,13 @@
       (notes ? '\nℹ️ ' + notes : '');
   }
 
-  async function groupPhotoPng(event) {
-    const photo = await JarvisLojaPhotoDB.getPhoto(event.id) || event.imageData;
+  function canvasToPhotoPng(canvas) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Conversão para PNG indisponível')), 'image/png');
+    });
+  }
+
+  async function groupPhotoDataPng(photo) {
     if (!validPhoto(photo)) throw new Error('Foto não disponível');
     const image = new Image();
     image.src = photo;
@@ -1847,9 +1943,12 @@
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;
     canvas.getContext('2d').drawImage(image, 0, 0);
-    return new Promise((resolve, reject) => {
-      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Conversão para PNG indisponível')), 'image/png');
-    });
+    return canvasToPhotoPng(canvas);
+  }
+
+  async function groupPhotoPng(event) {
+    const photo = await JarvisLojaPhotoDB.getPhoto(event.id) || event.imageData;
+    return groupPhotoDataPng(photo);
   }
 
   async function copyGroupCaption() {
@@ -1896,6 +1995,258 @@
   }
 
   groupCopyText.addEventListener('click', copyGroupCaption);
+
+  const batchDialog = byId('loja-batch-dialog');
+  const batchFeedback = byId('loja-batch-feedback');
+  const batchManual = byId('loja-batch-manual');
+  const batchPhotos = byId('loja-batch-photos');
+  const batchGridButton = byId('loja-batch-copy-grid');
+  const batchRetry = byId('loja-batch-retry-share');
+  let batchContents;
+
+  const batchProductName = item => cleanProduct(item.product).replace(/\s+/gu, ' ').trim();
+  const batchProductDate = item => shortDate(item.date) + '/' + item.date.slice(0, 4);
+
+  function batchText(products) {
+    return '🔥 *DESTAQUES DA LOJA*\n\n' + products.map(item =>
+      '• *' + batchProductName(item) + '* — Validade: ' + batchProductDate(item)).join('\n');
+  }
+
+  async function readBatchPhoto(item, index) {
+    let data;
+    try {
+      data = await JarvisLojaPhotoDB.getPhoto(item.id);
+    } catch {
+      // A cópia já carregada permite exportar se a consulta ao banco falhar.
+    }
+    if (!validPhoto(data)) data = item.imageData;
+    if (!validPhoto(data)) return { item, missing: Boolean(item.hasImage) };
+    try {
+      const bytes = Uint8Array.from(atob(data.split(',')[1]), character => character.charCodeAt(0));
+      const slug = searchKey(batchProductName(item)).replace(/[^a-z0-9]+/g, '-').slice(0, 60);
+      return { item, data, file: new File([bytes], (index + 1) + '-' + (slug || 'produto') + '.jpg', { type: 'image/jpeg' }) };
+    } catch {
+      return { item, missing: true };
+    }
+  }
+
+  function canShareBatch(files) {
+    try {
+      return files.length > 0 && typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' && navigator.canShare({ files });
+    } catch {
+      return false;
+    }
+  }
+
+  async function tryWriteBatchText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function showBatchCaption(text, copied, hasPhotos) {
+    batchManual.hidden = copied;
+    batchManual.value = text;
+    batchFeedback.textContent = copied
+      ? (hasPhotos ? '✅ Lista copiada! Cole no grupo com Ctrl + V e clique nas fotos abaixo para copiar/enviar:'
+        : '✅ Lista copiada! Cole no grupo com Ctrl + V.')
+      : 'A cópia automática foi bloqueada. Selecione e copie a lista abaixo.';
+    if (!copied) {
+      batchManual.focus();
+      batchManual.select();
+    }
+  }
+
+  async function copyBatchImage(makePng, message) {
+    try {
+      if (typeof ClipboardItem !== 'function' || !navigator.clipboard?.write) {
+        throw new Error('cópia indisponível');
+      }
+      const blob = makePng();
+      blob.catch(() => {});
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      batchFeedback.textContent = message;
+    } catch {
+      batchFeedback.textContent = 'O navegador bloqueou a cópia da imagem. A lista em texto continua disponível.';
+    }
+  }
+
+  function batchPhotoRow(entry) {
+    const row = document.createElement('li'), title = document.createElement('strong');
+    title.textContent = batchProductName(entry.item);
+    if (entry.data) {
+      const thumb = document.createElement('button'), button = document.createElement('button');
+      thumb.type = button.type = 'button';
+      thumb.className = 'loja-product-thumbnail';
+      thumb.setAttribute('aria-label', 'Copiar foto de ' + title.textContent);
+      button.textContent = '📋 Copiar Foto';
+      const img = document.createElement('img');
+      img.src = entry.data;
+      img.alt = '';
+      img.loading = 'lazy';
+      thumb.append(img);
+      const copy = () => copyBatchImage(() => groupPhotoDataPng(entry.data), '✅ Foto copiada! Cole no grupo com Ctrl + V.');
+      thumb.addEventListener('click', copy);
+      button.addEventListener('click', copy);
+      row.append(thumb, title, button);
+    } else {
+      const label = document.createElement('small');
+      label.textContent = entry.missing ? 'Foto indisponível' : 'Sem foto';
+      row.append(title, label);
+    }
+    return row;
+  }
+
+  async function batchGridPng(entries) {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    const columns = Math.min(entries.length, 4, Math.ceil(Math.sqrt(entries.length)));
+    const gap = 16, cardWidth = 400, photoHeight = 260, titleHeight = 72;
+    const rows = [];
+    ctx.font = 'bold 22px sans-serif';
+    for (let i = 0; i < entries.length; i += columns) {
+      const cards = entries.slice(i, i + columns).map(entry => {
+        const lines = [];
+        let line = '';
+        for (const word of batchProductName(entry.item).split(' ')) {
+          if (line && ctx.measureText(line + ' ' + word).width > cardWidth - 32) {
+            lines.push(line);
+            line = word;
+          } else line += (line ? ' ' : '') + word;
+        }
+        if (line) lines.push(line);
+        return { entry, lines };
+      });
+      const height = photoHeight + 62 + 27 * Math.max(...cards.map(card => card.lines.length));
+      rows.push({ cards, height });
+    }
+    const width = columns * cardWidth + (columns + 1) * gap;
+    const height = titleHeight + gap + rows.reduce((sum, row) => sum + row.height + gap, 0);
+    // Respect the canvas memory/dimension limits on mobile for large selections.
+    const scale = Math.min(1, 8192 / Math.max(width, height), Math.sqrt(12000000 / (width * height)));
+    canvas.width = Math.max(1, Math.ceil(width * scale));
+    canvas.height = Math.max(1, Math.ceil(height * scale));
+    ctx.scale(scale, scale);
+    ctx.fillStyle = '#F5F2F2';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = '#480000';
+    ctx.fillRect(0, 0, width, titleHeight);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 27px sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('DESTAQUES DA LOJA', gap, titleHeight / 2, width - 2 * gap);
+    let y = titleHeight + gap;
+    for (const row of rows) {
+      for (const [index, card] of row.cards.entries()) {
+        const x = gap + index * (cardWidth + gap), photoWidth = cardWidth - 32;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(x, y, cardWidth, row.height);
+        ctx.fillStyle = '#F1EEEE';
+        ctx.fillRect(x + 16, y + 16, photoWidth, photoHeight);
+        let image;
+        if (card.entry.data) {
+          try {
+            image = new Image();
+            image.src = card.entry.data;
+            await image.decode();
+          } catch {
+            image = null;
+          }
+        }
+        if (image) {
+          const fit = Math.min(photoWidth / image.naturalWidth, photoHeight / image.naturalHeight);
+          const w = image.naturalWidth * fit, h = image.naturalHeight * fit;
+          ctx.drawImage(image, x + (cardWidth - w) / 2, y + 16 + (photoHeight - h) / 2, w, h);
+        } else {
+          ctx.fillStyle = '#555555';
+          ctx.font = '18px sans-serif';
+          ctx.fillText('Sem foto', x + 29, y + 16 + photoHeight / 2);
+        }
+        ctx.fillStyle = '#171717';
+        ctx.font = 'bold 22px sans-serif';
+        card.lines.forEach((line, i) => ctx.fillText(line, x + 16, y + photoHeight + 35 + i * 27, photoWidth));
+        ctx.fillStyle = '#480000';
+        ctx.font = 'bold 18px sans-serif';
+        ctx.fillText('Validade: ' + batchProductDate(card.entry.item), x + 16, y + row.height - 18, photoWidth);
+      }
+      y += row.height + gap;
+    }
+    return canvasToPhotoPng(canvas);
+  }
+
+  async function showBatchAssistant(entries, payload, copyPromise, canRetry) {
+    batchContents = { entries, payload };
+    batchPhotos.replaceChildren(...entries.map(batchPhotoRow));
+    batchRetry.hidden = !canRetry;
+    batchFeedback.textContent = 'Preparando a lista…';
+    batchManual.hidden = true;
+    batchDialog.showModal();
+    showBatchCaption(payload.text, await copyPromise, payload.files.length > 0);
+    if (entries.some(entry => entry.missing)) {
+      batchFeedback.textContent += ' Algumas fotos estão indisponíveis.';
+    }
+  }
+
+  byId('loja-batch-close').addEventListener('click', () => batchDialog.close());
+  byId('loja-batch-copy-text').addEventListener('click', async () => {
+    const { text, files } = batchContents.payload;
+    showBatchCaption(text, await tryWriteBatchText(text), files.length > 0);
+  });
+  batchGridButton.addEventListener('click', async () => {
+    batchGridButton.disabled = true;
+    try {
+      await copyBatchImage(() => batchGridPng(batchContents.entries), '✅ Grade copiada! Cole no grupo com Ctrl + V.');
+    } finally {
+      batchGridButton.disabled = false;
+    }
+  });
+  batchRetry.addEventListener('click', async () => {
+    try {
+      await navigator.share(batchContents.payload);
+      batchDialog.close();
+    } catch (error) {
+      if (error.name !== 'AbortError') batchFeedback.textContent = 'Use a lista e os botões de copiar para enviar pelo WhatsApp.';
+    }
+  });
+
+  batchSend.addEventListener('click', async () => {
+    if (busyBatch) return;
+    events = loadCalendar();
+    const products = filteredProducts('', true).filter(item => catalogSelection.has(item.id));
+    if (!products.length) { renderCatalog(); return; }
+    busyBatch = true;
+    catalogBatchStatus.textContent = 'Preparando envio…';
+    updateCatalogSelection();
+    const text = batchText(products);
+    // Sem compartilhamento nativo, começa a cópia enquanto o clique ainda está ativo.
+    const nativeAvailable = typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
+    const earlyCopy = nativeAvailable ? null : tryWriteBatchText(text);
+    try {
+      const entries = await Promise.all(products.map(readBatchPhoto));
+      const files = entries.flatMap(entry => entry.file ? [entry.file] : []);
+      const payload = { title: 'Produtos da Loja', text, files };
+      const canShare = canShareBatch(files) && !entries.some(entry => entry.missing);
+      if (canShare) {
+        try {
+          await navigator.share(payload);
+          return;
+        } catch (error) {
+          if (error.name === 'AbortError') return;
+        }
+      }
+      await showBatchAssistant(entries, payload, earlyCopy || tryWriteBatchText(text), canShare);
+    } catch (error) {
+      catalogBatchStatus.textContent = 'Não foi possível preparar o envio: ' + error.message;
+    } finally {
+      busyBatch = false;
+      if (catalogBatchStatus.textContent === 'Preparando envio…') catalogBatchStatus.textContent = '';
+      updateCatalogSelection();
+    }
+  });
 
   const photoFeedbacks = new Map();
   for (const productList of [catalogList, list, byId('loja-radar-list')]) {
