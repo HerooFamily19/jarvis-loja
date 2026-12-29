@@ -818,7 +818,7 @@
     empty.hidden = visible.length > 0;
   }
 
-  function renderEvent(event, showYear = false) {
+  function renderEvent(event, showYear = false, inCatalog = false) {
     const item = document.createElement('li');
     const heading = document.createElement('strong'), date = document.createElement('time');
     heading.textContent = cleanProduct(event.product);
@@ -877,7 +877,16 @@
     edit.dataset.eventAction = 'edit';
     edit.setAttribute('aria-label', 'Editar ' + heading.textContent);
     edit.setAttribute('aria-haspopup', 'dialog');
-    actions.append(edit, photo, promote, remove);
+    actions.append(edit, photo);
+    if (inCatalog) {
+      const group = document.createElement('button');
+      group.type = 'button';
+      group.textContent = '📲 Grupo';
+      group.title = 'Copiar foto e texto para colar no grupo do WhatsApp';
+      group.dataset.eventAction = 'group';
+      actions.append(group);
+    }
+    actions.append(promote, remove);
     item.append(actions);
     return item;
   }
@@ -1160,6 +1169,10 @@
       openProductEditor(item, productList);
       return;
     }
+    if (action === 'group') {
+      if (item) await copyProductForGroup(item);
+      return;
+    }
     if (item && action === 'photo') {
       photoTarget = { id, list: productList };
       photoInput.click();
@@ -1233,6 +1246,16 @@
     }
     #loja-catalog-modal header { flex: none; margin: 0; padding: 12px 16px; }
     #loja-catalog-modal .loja-catalog-body { min-height: 0; overflow: auto; padding: 0 16px; }
+    #loja-group-notice {
+      flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center; gap: 6px; margin: 0 16px 6px; padding: 6px;
+      border: 1px solid #480000; border-radius: 6px; font-size: 12px;
+    }
+    #loja-group-status { margin: 0; overflow-wrap: anywhere; }
+    #loja-group-manual-text {
+      grid-column: 1 / -1; width: 100%; background: #050505; color: #FFFFFF;
+      border: 1px solid #480000; border-radius: 6px;
+    }
     #loja-catalog-modal [hidden] { display: none !important; }
     #loja-catalog-modal .loja-catalog-footer {
       display: flex; flex: none; justify-content: flex-end; align-items: center;
@@ -1348,6 +1371,11 @@
           <h2 id="loja-catalog-title" tabindex="-1">Catálogo de Produtos</h2>
           <button type="button" data-loja-catalog-close aria-label="Fechar catálogo" autofocus>✕</button>
         </header>
+        <div id="loja-group-notice" hidden>
+          <p id="loja-group-status" role="status"></p>
+          <button type="button" id="loja-group-copy-text" hidden>📋 Copiar Texto</button>
+          <textarea id="loja-group-manual-text" aria-label="Legenda para copiar" rows="2" readonly hidden></textarea>
+        </div>
         <div class="loja-catalog-body">
           <p id="loja-catalog-empty" role="status" hidden></p>
           <ul id="loja-catalog-list"></ul>
@@ -1463,7 +1491,7 @@
       (query || filterMonth.value ? filtered.length + ' de ' : '') + events.length + ')';
     catalogEmpty.hidden = filtered.length > 0;
     catalogEmpty.textContent = query || filterMonth.value ? 'Nenhum produto encontrado.' : 'Nenhum produto cadastrado.';
-    catalogList.replaceChildren(...filtered.map(item => renderEvent(item, true)));
+    catalogList.replaceChildren(...filtered.map(item => renderEvent(item, true, true)));
   }
 
   catalogButton.addEventListener('click', () => {
@@ -1692,6 +1720,17 @@
       doc.text('Sem foto', x + size / 2, top + size / 2 + 1, { align: 'center' });
     }
 
+    function drawProductWhatsAppLink(event, y, cardHeight) {
+      const w = 41, h = 7;
+      const x = margin + cardWidth - w - 4, top = y + cardHeight - h - 3;
+      doc.setFillColor(burgundy).roundedRect(x, top, w, h, 1.5, 1.5, 'F');
+      doc.setFont('helvetica', 'bold').setFontSize(9).setTextColor('#FFFFFF');
+      doc.text('Enviar no WhatsApp', x + w / 2, top + 4.8, { align: 'center' });
+      doc.link(x, top, w, h, {
+        url: 'https://api.whatsapp.com/send?text=' + encodeURIComponent(productWhatsAppText(event))
+      });
+    }
+
     let pageStart = drawHeader(true);
     let y = pageStart;
     for (const event of products) {
@@ -1711,14 +1750,14 @@
       if (event.status === 'promotion') appendLines('Em Promoção na Loja', 'bold', 9, burgundy, 4.5);
 
       let firstPart = true;
-      const cardHeight = Math.max(30, 8 + lines.reduce((sum, line) => sum + line.height, 0));
+      const cardHeight = Math.max(30, 18 + lines.reduce((sum, line) => sum + line.height, 0));
       if (y !== pageStart && y + cardHeight > bottom && (cardHeight <= bottom - 34 || bottom - y < 55)) {
         doc.addPage();
         y = pageStart = drawHeader(false);
       }
       while (lines.length) {
         const maxHeight = bottom - y;
-        let used = 8, count = 0;
+        let used = 18, count = 0;
         while (count < lines.length && used + lines[count].height <= maxHeight) {
           used += lines[count++].height;
         }
@@ -1733,6 +1772,7 @@
           doc.text(line, textX, lineY, { baseline: 'top' });
           lineY += lineHeight;
         }
+        if (!lines.length) drawProductWhatsAppLink(event, y, height);
         firstPart = false;
         y += height + 3;
         if (lines.length) {
@@ -1780,6 +1820,82 @@
       shareButton.disabled = false;
     }
   });
+
+  const groupNotice = byId('loja-group-notice');
+  const groupStatus = byId('loja-group-status');
+  const groupCopyText = byId('loja-group-copy-text');
+  const groupManualText = byId('loja-group-manual-text');
+  let groupText = '';
+  let groupCopyBusy = false;
+
+  function productWhatsAppText(item) {
+    const oneLine = value => value.replace(/\s+/gu, ' ').trim();
+    const name = oneLine(cleanProduct(item.product));
+    const notes = [...new Set([cleanNote(item.note), cleanNote(item.promoNote)]
+      .map(oneLine).filter(Boolean))].join(' · ');
+    return '🔥 *' + name + '*\n📅 Validade: ' + shortDate(item.date) + '/' + item.date.slice(0, 4) +
+      (notes ? '\nℹ️ ' + notes : '');
+  }
+
+  async function groupPhotoPng(event) {
+    const photo = await JarvisLojaPhotoDB.getPhoto(event.id) || event.imageData;
+    if (!validPhoto(photo)) throw new Error('Foto não disponível');
+    const image = new Image();
+    image.src = photo;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canvas.getContext('2d').drawImage(image, 0, 0);
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Conversão para PNG indisponível')), 'image/png');
+    });
+  }
+
+  async function copyGroupCaption() {
+    groupManualText.hidden = true;
+    try {
+      await navigator.clipboard.writeText(groupText);
+      groupStatus.textContent = '✅ Texto copiado! Cole a legenda no grupo do WhatsApp.';
+    } catch {
+      groupStatus.textContent = 'A cópia automática foi bloqueada. Selecione e copie o texto abaixo.';
+      groupManualText.value = groupText;
+      groupManualText.hidden = false;
+      groupManualText.focus();
+      groupManualText.select();
+    }
+  }
+
+  async function copyProductForGroup(item) {
+    if (groupCopyBusy) return;
+    groupCopyBusy = true;
+    try {
+      groupText = productWhatsAppText(item);
+      groupNotice.hidden = false;
+      groupCopyText.hidden = groupManualText.hidden = true;
+      groupStatus.textContent = 'Preparando para copiar…';
+
+      if ((item.hasImage || validPhoto(item.imageData)) && typeof ClipboardItem === 'function' &&
+          typeof navigator.clipboard?.write === 'function') {
+        try {
+          // A escrita começa no clique enquanto o PNG é preparado, preservando a ativação do navegador.
+          const pngBlob = groupPhotoPng(item);
+          pngBlob.catch(() => {});
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+          groupStatus.textContent = '✅ Foto copiada! Abra o grupo do WhatsApp e aperte Ctrl + V';
+          return;
+        } catch {
+          // Se a cópia da foto não for permitida, tenta copiar a legenda.
+        }
+      }
+      await copyGroupCaption();
+    } finally {
+      groupCopyBusy = false;
+      groupCopyText.hidden = false;
+    }
+  }
+
+  groupCopyText.addEventListener('click', copyGroupCaption);
 
   const photoFeedbacks = new Map();
   for (const productList of [catalogList, list, byId('loja-radar-list')]) {
