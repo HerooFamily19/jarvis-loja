@@ -801,7 +801,6 @@
     layoutDirty = true;
     renderProducts();
     if (catalogDialog.open) renderCatalog();
-    renderQuickSearch();
   }
 
   function monthProducts() {
@@ -819,7 +818,7 @@
     empty.hidden = visible.length > 0;
   }
 
-  function renderEvent(event, showYear = false, quick = false) {
+  function renderEvent(event, showYear = false) {
     const item = document.createElement('li');
     const heading = document.createElement('strong'), date = document.createElement('time');
     heading.textContent = cleanProduct(event.product);
@@ -878,8 +877,7 @@
     edit.dataset.eventAction = 'edit';
     edit.setAttribute('aria-label', 'Editar ' + heading.textContent);
     edit.setAttribute('aria-haspopup', 'dialog');
-    actions.append(edit, photo);
-    if (!quick) actions.append(promote, remove);
+    actions.append(edit, photo, promote, remove);
     item.append(actions);
     return item;
   }
@@ -1227,37 +1225,37 @@
 
   const catalogStyles = document.createElement('style');
   catalogStyles.textContent = String.raw`
-    #loja-bottom-hud-bar {
-      position: relative; z-index: 30; flex: none; box-sizing: border-box;
-      height: 44px; background: rgba(5, 5, 5, .94); border: 1px solid #480000;
-      border-radius: 8px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+    #supplements-calendar-workspace #loja-catalog-modal {
+      width: min(560px, calc(100% - 24px)); padding: 0; overflow: hidden;
     }
-    #loja-quick-search-input {
-      flex: 1; min-width: 0; background: transparent; border: none;
-      color: #FFFFFF; outline: none; font: inherit;
+    #loja-catalog-modal .loja-catalog-box {
+      display: flex; flex-direction: column; max-height: calc(min(75dvh, 600px) - 2px);
     }
-    #loja-bottom-hud-bar:focus-within { border-color: #FFFFFF; }
-    #loja-bottom-hud-bar [hidden] { display: none !important; }
-    #loja-bottom-hud-bar .loja-hud-icon {
-      width: 32px; height: 32px; display: grid; place-items: center;
-      padding: 0; flex: none;
+    #loja-catalog-modal header { flex: none; margin: 0; padding: 12px 16px; }
+    #loja-catalog-modal .loja-catalog-body { min-height: 0; overflow: auto; padding: 0 16px; }
+    #loja-catalog-modal [hidden] { display: none !important; }
+    #loja-catalog-modal .loja-catalog-footer {
+      display: flex; flex: none; justify-content: flex-end; align-items: center;
+      gap: 8px; padding: 10px 16px; border-top: 1px solid rgba(72, 0, 0, .7); background: #080808;
     }
-    #loja-bottom-hud-bar .loja-hud-popover {
-      box-sizing: border-box; position: absolute; bottom: calc(100% + 6px);
-      width: min(340px, 100%); max-height: min(70vh, calc(100dvh - 66px));
-      overflow: auto; background: #050505; border: 1px solid #480000;
-      border-radius: 8px; padding: 8px; color: #FFFFFF;
+    #loja-catalog-modal .loja-catalog-icon {
+      width: 38px; height: 38px; display: grid; place-items: center; padding: 0;
+      background: #050505; border: 1px solid #480000; border-radius: 8px; color: #FFFFFF;
     }
-    #loja-quick-search-drawer { left: 0; }
-    #loja-quick-filters, #loja-share-fallback { right: 0; }
-    #loja-bottom-hud-bar #loja-quick-filters { width: min(250px, 100%); }
-    #loja-quick-filters label { display: grid; gap: 4px; margin: 4px 0 8px; }
-    #loja-quick-filters select, #loja-share-text {
+    #loja-catalog-modal .loja-catalog-icon:is(:hover, :focus-visible, [aria-expanded="true"]) {
+      background: #480000; border-color: #FFFFFF;
+    }
+    #loja-catalog-modal .loja-catalog-panel {
+      align-self: flex-end; flex: none; width: min(340px, calc(100% - 32px));
+      max-height: min(35dvh, 240px); overflow: auto; margin: 6px 16px 8px; padding: 8px;
+      background: #050505; border: 1px solid #480000; border-radius: 8px;
+    }
+    #loja-catalog-filters label { display: grid; gap: 4px; margin: 4px 0 8px; }
+    #loja-catalog-modal .loja-catalog-panel :is(input, select, textarea) {
       box-sizing: border-box; width: 100%; color: #FFFFFF; font: inherit; color-scheme: dark;
       background: #050505; border: 1px solid #480000; border-radius: 6px; padding: 6px;
     }
-    #loja-quick-list, #loja-share-downloads { list-style: none; padding: 0; margin: 0; }
-    #loja-quick-list > li { padding: 7px 0; border-bottom: 1px solid #480000; }
+    #loja-share-downloads { list-style: none; padding: 0; margin: 0; }
     #loja-share-downloads a { display: block; margin-top: 6px; color: #FFFFFF; overflow-wrap: anywhere; }
     #loja-add-photo-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     #loja-add-photo-preview { object-fit: cover; border: 1px solid #480000; border-radius: 6px; }
@@ -1268,13 +1266,6 @@
     }
     #loja-annual-grid #loja-open-catalog:is(:hover, :focus-visible) {
       background: #480000; border-color: #FFFFFF;
-    }
-    #supplements-calendar-workspace #loja-catalog-modal { width: min(560px, calc(100% - 24px)); }
-    .loja-catalog-controls { display: grid; gap: 6px; }
-    .loja-catalog-controls :is(input, select) {
-      box-sizing: border-box; width: 100%; min-width: 0; padding: 8px;
-      background: #050505; color: #FFFFFF; border: 1px solid #480000;
-      border-radius: 6px; font: inherit; color-scheme: dark;
     }
     #loja-catalog-list { list-style: none; margin: 6px 0 0; padding: 0; }
     #loja-catalog-list li { padding: 9px 0; border-bottom: 1px solid #480000; }
@@ -1351,54 +1342,58 @@
   restoreButton.after(catalogButton);
 
   workspace.insertAdjacentHTML('beforeend', `
-    <div id="loja-bottom-hud-bar" role="search" aria-label="Busca e filtros da Loja">
-      <input type="search" id="loja-quick-search-input" placeholder="🔍 Pesquisar produto..."
-        aria-label="Pesquisar produto" aria-controls="loja-quick-search-drawer">
-      <button type="button" class="loja-hud-icon" id="loja-quick-filter-btn"
-        title="Filtrar por mês e ordem" aria-label="Filtrar por mês e ordem"
-        aria-expanded="false" aria-controls="loja-quick-filters">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <path d="M3 4h18l-7 8v6l-4 2v-8z"/>
-        </svg>
-      </button>
-      <button type="button" class="loja-hud-icon" id="loja-share-group-btn"
-        title="Enviar produtos e fotos do mês no grupo" aria-label="Enviar produtos e fotos do mês no grupo">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <path d="M22 2 9 15M22 2l-6 20-7-7-7-7z"/>
-        </svg>
-      </button>
-      <section id="loja-quick-search-drawer" class="loja-hud-popover" aria-label="Resultados da busca" hidden>
-        <p id="loja-quick-status" role="status" hidden></p>
-        <ul id="loja-quick-list"></ul>
-      </section>
-      <section id="loja-quick-filters" class="loja-hud-popover" aria-label="Filtros de produtos" hidden>
-        <label>Mês<select id="loja-filter-month"><option value="">Todos os meses</option></select></label>
-        <label>Ordenação<select id="loja-filter-sort">
-          <option value="date">Data de Validade</option>
-          <option value="alpha">Ordem Alfabética A–Z</option>
-        </select></label>
-      </section>
-      <section id="loja-share-fallback" class="loja-hud-popover" aria-label="Lista para compartilhar" hidden>
-        <p id="loja-share-status" role="status"></p>
-        <textarea id="loja-share-text" rows="4" aria-label="Texto para colar no grupo" readonly></textarea>
-        <ul id="loja-share-downloads"></ul>
-      </section>
-    </div>
     <dialog id="loja-catalog-modal" class="loja-dialog" aria-labelledby="loja-catalog-title">
-      <header>
-        <h2 id="loja-catalog-title" tabindex="-1">Catálogo de Produtos</h2>
-        <button type="button" data-loja-catalog-close aria-label="Fechar catálogo">✕</button>
-      </header>
-      <div class="loja-catalog-controls">
-        <input type="search" id="loja-catalog-search" aria-label="Pesquisar produto pelo nome"
-          placeholder="🔍 Pesquisar produto pelo nome..." autofocus>
-        <select id="loja-catalog-sort" aria-label="Ordenar produtos">
-          <option value="date">📅 Data de Validade (Mais próxima)</option>
-          <option value="alpha">🔤 Ordem Alfabética (A → Z)</option>
-        </select>
+      <div class="loja-catalog-box">
+        <header>
+          <h2 id="loja-catalog-title" tabindex="-1">Catálogo de Produtos</h2>
+          <button type="button" data-loja-catalog-close aria-label="Fechar catálogo" autofocus>✕</button>
+        </header>
+        <div class="loja-catalog-body">
+          <p id="loja-catalog-empty" role="status" hidden></p>
+          <ul id="loja-catalog-list"></ul>
+        </div>
+        <section id="loja-catalog-search-panel" class="loja-catalog-panel" aria-label="Pesquisa de produtos" hidden>
+          <input type="search" id="loja-catalog-search" aria-label="Pesquisar produto pelo nome"
+            placeholder="Pesquisar produto pelo nome…">
+        </section>
+        <section id="loja-catalog-filters" class="loja-catalog-panel" aria-label="Filtros de produtos" hidden>
+          <label>Mês<select id="loja-filter-month"><option value="">Todos os meses</option></select></label>
+          <label>Ordenação<select id="loja-filter-sort">
+            <option value="date">Data de Validade</option>
+            <option value="alpha">Ordem Alfabética A–Z</option>
+          </select></label>
+        </section>
+        <section id="loja-share-fallback" class="loja-catalog-panel" aria-label="Lista para compartilhar" hidden>
+          <p id="loja-share-status" role="status"></p>
+          <textarea id="loja-share-text" rows="4" aria-label="Texto para colar no grupo" readonly></textarea>
+          <ul id="loja-share-downloads"></ul>
+        </section>
+        <footer class="loja-catalog-footer" aria-label="Ações do catálogo">
+          <button type="button" class="loja-catalog-icon" id="loja-share-group-btn"
+            title="Enviar produtos e fotos do mês no grupo" aria-label="Enviar produtos e fotos do mês no grupo">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 2 9 15M22 2l-6 20-7-7-7-7z"/>
+            </svg>
+          </button>
+          <button type="button" class="loja-catalog-icon" id="loja-catalog-filter-btn"
+            title="Filtrar por mês e ordenação" aria-label="Filtrar por mês e ordenação"
+            aria-expanded="false" aria-controls="loja-catalog-filters">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 4h18l-7 8v6l-4 2v-8z"/>
+            </svg>
+          </button>
+          <button type="button" class="loja-catalog-icon" id="loja-catalog-search-btn"
+            title="Pesquisar produto por nome" aria-label="Pesquisar produto por nome"
+            aria-expanded="false" aria-controls="loja-catalog-search-panel">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>
+            </svg>
+          </button>
+        </footer>
       </div>
-      <p id="loja-catalog-empty" role="status" hidden></p>
-      <ul id="loja-catalog-list"></ul>
     </dialog>
     <dialog id="loja-photo-preview" class="loja-dialog" aria-labelledby="loja-photo-title">
       <header>
@@ -1443,7 +1438,6 @@
   const catalogTitle = byId('loja-catalog-title');
   const catalogList = byId('loja-catalog-list');
   const catalogSearch = byId('loja-catalog-search');
-  const catalogSort = byId('loja-catalog-sort');
   const catalogEmpty = byId('loja-catalog-empty');
   const photoDialog = byId('loja-photo-preview');
   const photoTitle = byId('loja-photo-title');
@@ -1478,14 +1472,11 @@
 
   catalogButton.addEventListener('click', () => {
     events = loadCalendar();
+    showCatalogPanel(null);
     renderCatalog();
     catalogDialog.showModal();
   });
   catalogSearch.addEventListener('input', renderCatalog);
-  catalogSort.addEventListener('change', () => {
-    filterSort.value = catalogSort.value;
-    updateHudFilters();
-  });
   catalogList.addEventListener('click', handleEventAction);
   for (const dialog of [catalogDialog, photoDialog]) {
     dialog.querySelector('[data-loja-catalog-close]').addEventListener('click', () => dialog.close());
@@ -1573,13 +1564,10 @@
     previewImage.removeAttribute('src');
   });
 
-  const hud = byId('loja-bottom-hud-bar');
-  const quickInput = byId('loja-quick-search-input');
-  const quickDrawer = byId('loja-quick-search-drawer');
-  const quickList = byId('loja-quick-list');
-  const quickStatus = byId('loja-quick-status');
-  const filterButton = byId('loja-quick-filter-btn');
-  const filterPopover = byId('loja-quick-filters');
+  const searchButton = byId('loja-catalog-search-btn');
+  const searchPanel = byId('loja-catalog-search-panel');
+  const filterButton = byId('loja-catalog-filter-btn');
+  const filterPopover = byId('loja-catalog-filters');
   const filterMonth = byId('loja-filter-month');
   const filterSort = byId('loja-filter-sort');
   const shareButton = byId('loja-share-group-btn');
@@ -1595,55 +1583,32 @@
     filterMonth.append(option);
   });
 
-  function showHudPanel(panel) {
-    for (const popover of [quickDrawer, filterPopover, sharePopover]) {
-      popover.hidden = popover !== panel;
-    }
+  const catalogPanels = new Map([
+    [searchPanel, searchButton], [filterPopover, filterButton], [sharePopover, shareButton]
+  ]);
+
+  function showCatalogPanel(panel) {
+    for (const popover of catalogPanels.keys()) popover.hidden = popover !== panel;
+    searchButton.setAttribute('aria-expanded', String(!searchPanel.hidden));
     filterButton.setAttribute('aria-expanded', String(!filterPopover.hidden));
   }
 
-  function renderQuickSearch() {
-    if (quickDrawer.hidden) return;
-    const query = searchKey(quickInput.value);
-    const matching = filteredProducts(query);
-    quickStatus.hidden = matching.length > 0;
-    quickStatus.textContent = 'Nenhum produto encontrado.';
-    quickList.replaceChildren(...matching.map(item => renderEvent(item, true, true)));
-  }
-
-  function openQuickSearch() {
-    events = loadCalendar();
-    showHudPanel(quickDrawer);
-    renderQuickSearch();
-  }
-
-  function updateHudFilters() {
-    catalogSort.value = filterSort.value;
-    renderQuickSearch();
-    renderCatalog();
-  }
-
-  quickInput.addEventListener('focus', openQuickSearch);
-  quickInput.addEventListener('input', openQuickSearch);
-  quickInput.addEventListener('click', openQuickSearch);
-  quickList.addEventListener('click', handleEventAction);
+  searchButton.addEventListener('click', () => {
+    showCatalogPanel(searchPanel.hidden ? searchPanel : null);
+    if (!searchPanel.hidden) catalogSearch.focus();
+  });
   filterButton.addEventListener('click', () => {
-    showHudPanel(filterPopover.hidden ? filterPopover : null);
+    showCatalogPanel(filterPopover.hidden ? filterPopover : null);
     if (!filterPopover.hidden) filterMonth.focus();
   });
-  filterMonth.addEventListener('change', updateHudFilters);
-  filterSort.addEventListener('change', updateHudFilters);
-  document.addEventListener('click', event => {
-    if (!hud.contains(event.target) && !event.target.closest('.loja-dialog') && !workspace.querySelector('dialog[open]')) {
-      showHudPanel(null);
-    }
-  });
-  hud.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || [quickDrawer, filterPopover, sharePopover].every(popover => popover.hidden)) return;
+  filterMonth.addEventListener('change', renderCatalog);
+  filterSort.addEventListener('change', renderCatalog);
+  catalogDialog.addEventListener('cancel', event => {
+    const active = [...catalogPanels].find(([panel]) => !panel.hidden);
+    if (!active) return;
     event.preventDefault();
-    if (!filterPopover.hidden) filterButton.focus();
-    if (!sharePopover.hidden) shareButton.focus();
-    showHudPanel(null);
+    showCatalogPanel(null);
+    active[1].focus();
   });
 
   function monthSharePayload() {
@@ -1664,10 +1629,17 @@
     return { title: 'Produtos do Mês', text, files };
   }
 
+  function showCatalogShareMessage(message) {
+    shareText.hidden = shareDownloads.hidden = true;
+    shareStatus.textContent = message;
+    showCatalogPanel(sharePopover);
+  }
+
   async function downloadSharedProducts({ text, files }) {
+    shareText.hidden = shareDownloads.hidden = false;
     shareText.value = text;
     shareStatus.textContent = 'Preparando a cópia e os downloads…';
-    showHudPanel(sharePopover);
+    showCatalogPanel(sharePopover);
     let copied = false;
     try {
       await navigator.clipboard.writeText(text);
@@ -1701,15 +1673,14 @@
     try {
       const payload = monthSharePayload();
       if (!payload.text) {
-        showHudPanel(null);
-        feedback.textContent = 'Nenhum produto cadastrado no mês selecionado.';
+        showCatalogShareMessage('Nenhum produto cadastrado no mês selecionado.');
         return;
       }
       const canShare = typeof navigator.share === 'function' &&
         (payload.files.length === 0 || navigator.canShare?.({ files: payload.files }));
       if (canShare) {
         try {
-          showHudPanel(null);
+          showCatalogPanel(null);
           await navigator.share(payload.files.length ? payload : { title: payload.title, text: payload.text });
           return;
         } catch (error) {
@@ -1718,14 +1689,14 @@
       }
       await downloadSharedProducts(payload);
     } catch (error) {
-      feedback.textContent = 'Não foi possível preparar o compartilhamento: ' + error.message;
+      showCatalogShareMessage('Não foi possível preparar o compartilhamento: ' + error.message);
     } finally {
       shareButton.disabled = false;
     }
   });
 
   const photoFeedbacks = new Map();
-  for (const productList of [catalogList, list, byId('loja-radar-list'), quickList]) {
+  for (const productList of [catalogList, list, byId('loja-radar-list')]) {
     const status = document.createElement('p');
     status.setAttribute('role', 'status');
     status.className = 'loja-photo-feedback';
@@ -1768,8 +1739,7 @@
     const { id, list: productList } = editTarget;
     editTarget = null;
     if (!focusEventAction(productList, id, 'edit')) {
-      if (productList === quickList && !quickDrawer.hidden) quickInput.focus({ preventScroll: true });
-      else productList.closest('dialog')?.querySelector('h2')?.focus({ preventScroll: true });
+      productList.closest('dialog')?.querySelector('h2')?.focus({ preventScroll: true });
     }
   });
 
@@ -1940,8 +1910,7 @@
         radar(new Date());
         renderProducts();
         if (catalogDialog.open) renderCatalog();
-        renderQuickSearch();
-        if (target.list === quickList ? !quickDrawer.hidden : target.list.closest('dialog')?.open) {
+        if (target.list.closest('dialog')?.open) {
           focusEventAction(target.list, item.id, 'photo');
         }
         status.textContent = 'Foto salva para ' + cleanProduct(item.product) + '.';
