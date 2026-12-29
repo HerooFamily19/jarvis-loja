@@ -1255,8 +1255,8 @@
       box-sizing: border-box; width: 100%; color: #FFFFFF; font: inherit; color-scheme: dark;
       background: #050505; border: 1px solid #480000; border-radius: 6px; padding: 6px;
     }
-    #loja-share-downloads { list-style: none; padding: 0; margin: 0; }
-    #loja-share-downloads a { display: block; margin-top: 6px; color: #FFFFFF; overflow-wrap: anywhere; }
+    #loja-catalog-pdf-status { flex: 1; min-width: 0; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+    #loja-catalog-pdf-status:empty { display: none; }
     #loja-add-photo-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
     #loja-add-photo-preview { object-fit: cover; border: 1px solid #480000; border-radius: 6px; }
     #loja-add-photo-status { flex-basis: 100%; }
@@ -1363,14 +1363,10 @@
             <option value="alpha">Ordem Alfabética A–Z</option>
           </select></label>
         </section>
-        <section id="loja-share-fallback" class="loja-catalog-panel" aria-label="Lista para compartilhar" hidden>
-          <p id="loja-share-status" role="status"></p>
-          <textarea id="loja-share-text" rows="4" aria-label="Texto para colar no grupo" readonly></textarea>
-          <ul id="loja-share-downloads"></ul>
-        </section>
         <footer class="loja-catalog-footer" aria-label="Ações do catálogo">
+          <p id="loja-catalog-pdf-status" role="status"></p>
           <button type="button" class="loja-catalog-icon" id="loja-share-group-btn"
-            title="Enviar produtos e fotos do mês no grupo" aria-label="Enviar produtos e fotos do mês no grupo">
+            title="Gerar PDF dos produtos filtrados" aria-label="Gerar PDF dos produtos filtrados">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M22 2 9 15M22 2l-6 20-7-7-7-7z"/>
@@ -1571,10 +1567,7 @@
   const filterMonth = byId('loja-filter-month');
   const filterSort = byId('loja-filter-sort');
   const shareButton = byId('loja-share-group-btn');
-  const sharePopover = byId('loja-share-fallback');
-  const shareStatus = byId('loja-share-status');
-  const shareText = byId('loja-share-text');
-  const shareDownloads = byId('loja-share-downloads');
+  const pdfStatus = byId('loja-catalog-pdf-status');
 
   months.forEach((name, index) => {
     const option = document.createElement('option');
@@ -1584,7 +1577,7 @@
   });
 
   const catalogPanels = new Map([
-    [searchPanel, searchButton], [filterPopover, filterButton], [sharePopover, shareButton]
+    [searchPanel, searchButton], [filterPopover, filterButton]
   ]);
 
   function showCatalogPanel(panel) {
@@ -1611,85 +1604,178 @@
     active[1].focus();
   });
 
-  function monthSharePayload() {
-    const monthKey = month.getFullYear() + '-' + (filterMonth.value || pad(month.getMonth() + 1));
-    // loadCalendar usa as imagens carregadas do IndexedDB. Isso mantém o clique
-    // ativo até navigator.share(), inclusive em dispositivos que exigem gesto.
-    const products = loadCalendar().filter(item => item.date.startsWith(monthKey)).sort(sorted);
-    const text = products.map(item => '• ' + shortDate(item.date) + ' — ' + cleanProduct(item.product)).join('\n');
-    const files = products.flatMap((item, index) => {
-      if (!validPhoto(item.imageData)) {
-        if (item.hasImage) throw new Error('Foto indisponível para ' + item.product + '. Aguarde o carregamento ou reabra a Loja.');
-        return [];
-      }
-      const bytes = Uint8Array.from(atob(item.imageData.split(',')[1]), character => character.charCodeAt(0));
-      const name = searchKey(cleanProduct(item.product)).replace(/[^a-z0-9]+/g, '-').slice(0, 64);
-      return [new File([bytes], (index + 1) + '-' + (name || 'produto') + '.jpg', { type: 'image/jpeg' })];
+  let catalogPdfLibrary;
+
+  async function loadCatalogPdfLibrary() {
+    if (typeof window.jspdf?.jsPDF === 'function') return window.jspdf.jsPDF;
+    catalogPdfLibrary ??= new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+      script.async = true;
+      script.onload = () => {
+        const constructor = window.jspdf?.jsPDF;
+        if (typeof constructor === 'function') resolve(constructor);
+        else reject(new Error('A biblioteca de PDF não foi inicializada.'));
+      };
+      script.onerror = () => {
+        script.remove();
+        reject(new Error('Conecte-se à internet para carregar o gerador de PDF.'));
+      };
+      document.head.append(script);
+    }).catch(error => {
+      catalogPdfLibrary = undefined;
+      throw error;
     });
-    return { title: 'Produtos do Mês', text, files };
+    return catalogPdfLibrary;
   }
 
-  function showCatalogShareMessage(message) {
-    shareText.hidden = shareDownloads.hidden = true;
-    shareStatus.textContent = message;
-    showCatalogPanel(sharePopover);
-  }
-
-  async function downloadSharedProducts({ text, files }) {
-    shareText.hidden = shareDownloads.hidden = false;
-    shareText.value = text;
-    shareStatus.textContent = 'Preparando a cópia e os downloads…';
-    showCatalogPanel(sharePopover);
-    let copied = false;
+  async function catalogPdfLogo() {
     try {
-      await navigator.clipboard.writeText(text);
-      copied = true;
+      const logo = new Image();
+      logo.src = reactorButton.querySelector('img')?.src || 'emblema.webp';
+      await logo.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 240;
+      const ctx = canvas.getContext('2d');
+      const scale = 240 / Math.max(logo.naturalWidth, logo.naturalHeight);
+      const width = logo.naturalWidth * scale, height = logo.naturalHeight * scale;
+      ctx.drawImage(logo, (240 - width) / 2, (240 - height) / 2, width, height);
+      return canvas.toDataURL('image/png');
     } catch {
-      shareText.focus();
-      shareText.select();
-      try { copied = document.execCommand('copy'); } catch { /* O texto fica selecionado para cópia manual. */ }
+      return null;
+    }
+  }
+
+  async function generateCatalogPdf(Pdf, products, subtitle, query, logo) {
+    const doc = new Pdf({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+    const title = 'LOJA DE SUPLEMENTOS — CATÁLOGO & VALIDADES';
+    const burgundy = '#480000', margin = 12, bottom = 280;
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const cardWidth = pageWidth - 2 * margin;
+    const textX = margin + 31;
+    const textWidth = margin + cardWidth - textX - 5;
+    doc.setProperties({ title: 'Loja de Suplementos — Catálogo & Validades', subject: subtitle });
+
+    function drawHeader(first) {
+      const bandHeight = first ? 35 : 27;
+      const logoSize = first ? 20 : 15;
+      const titleX = logo ? margin + logoSize + 5 : margin;
+      doc.setFillColor(burgundy);
+      doc.rect(0, 0, pageWidth, bandHeight, 'F');
+      if (logo) doc.addImage(logo, 'PNG', margin, (bandHeight - logoSize) / 2, logoSize, logoSize, 'loja-logo');
+      doc.setTextColor('#FFFFFF').setFont('helvetica', 'bold').setFontSize(first ? 14 : 11);
+      doc.text(title, titleX, first ? 13 : 10);
+      doc.setFont('helvetica', 'normal').setFontSize(first ? 10 : 9);
+      doc.text(subtitle, titleX, first ? 21 : 17);
+      if (first && query) {
+        doc.setFontSize(9);
+        doc.text(doc.splitTextToSize('Busca: ' + query.slice(0, 75), pageWidth - titleX - margin)[0], titleX, 27);
+      }
+      return bandHeight + 7;
     }
 
-    const links = files.map(file => {
-      const item = document.createElement('li');
-      const link = document.createElement('a');
-      const url = URL.createObjectURL(file);
-      link.href = url;
-      link.download = file.name;
-      link.textContent = file.name;
-      item.append(link);
-      return { item, link };
-    });
-    for (const old of shareDownloads.querySelectorAll('a')) URL.revokeObjectURL(old.href);
-    shareDownloads.replaceChildren(...links.map(entry => entry.item));
-    for (const { link } of links) link.click();
-    shareStatus.textContent = (copied ? 'Lista copiada.' : 'Copie o texto selecionado para colar no grupo.') +
-      (links.length ? ' Downloads solicitados. Se o navegador bloquear algum, use os links abaixo.' : '');
+    function drawProductImage(data, y) {
+      const size = 22, x = margin + 4, top = y + 4;
+      doc.setFillColor('#F2F2F2').setDrawColor('#E3E3E3').rect(x, top, size, size, 'FD');
+      if (validPhoto(data)) {
+        try {
+          const { width, height } = doc.getImageProperties(data);
+          const scale = size / Math.max(width, height);
+          const w = width * scale, h = height * scale;
+          doc.addImage(data, 'JPEG', x + (size - w) / 2, top + (size - h) / 2, w, h);
+          return;
+        } catch {
+          // Uma foto antiga inválida não impede a exportação dos outros produtos.
+        }
+      }
+      doc.setFont('helvetica', 'normal').setFontSize(8).setTextColor('#545454');
+      doc.text('Sem foto', x + size / 2, top + size / 2 + 1, { align: 'center' });
+    }
+
+    let pageStart = drawHeader(true);
+    let y = pageStart;
+    for (const event of products) {
+      const photo = await JarvisLojaPhotoDB.getPhoto(event.id) || event.imageData;
+      const notes = [...new Set([cleanNote(event.note), cleanNote(event.promoNote)].filter(Boolean))];
+      if (event.monthlyValidity && !notes.length) notes.push('Validade mensal');
+      const lines = [];
+      function appendLines(text, font, size, color, height) {
+        doc.setFont('helvetica', font).setFontSize(size);
+        for (const line of doc.splitTextToSize(text, textWidth)) {
+          lines.push({ line, font, size, color, height });
+        }
+      }
+      appendLines('Validade: ' + shortDate(event.date) + '/' + event.date.slice(0, 4), 'bold', 10, burgundy, 5.5);
+      appendLines(cleanProduct(event.product), 'bold', 12, '#171717', 5.5);
+      if (notes.length) appendLines('Observação: ' + notes.join(' · '), 'normal', 9, '#424242', 4.5);
+      if (event.status === 'promotion') appendLines('Em Promoção na Loja', 'bold', 9, burgundy, 4.5);
+
+      let firstPart = true;
+      const cardHeight = Math.max(30, 8 + lines.reduce((sum, line) => sum + line.height, 0));
+      if (y !== pageStart && y + cardHeight > bottom && (cardHeight <= bottom - 34 || bottom - y < 55)) {
+        doc.addPage();
+        y = pageStart = drawHeader(false);
+      }
+      while (lines.length) {
+        const maxHeight = bottom - y;
+        let used = 8, count = 0;
+        while (count < lines.length && used + lines[count].height <= maxHeight) {
+          used += lines[count++].height;
+        }
+        // Itens com observações excepcionalmente longas continuam na página seguinte.
+        const height = Math.max(firstPart ? 30 : 12, used);
+        doc.setFillColor('#FFFFFF').setDrawColor('#DFD7D7').setLineWidth(0.23);
+        doc.roundedRect(margin, y, cardWidth, height, 2, 2, 'FD');
+        if (firstPart) drawProductImage(photo, y);
+        let lineY = y + 4;
+        for (const { line, font, size, color, height: lineHeight } of lines.splice(0, count)) {
+          doc.setFont('helvetica', font).setFontSize(size).setTextColor(color);
+          doc.text(line, textX, lineY, { baseline: 'top' });
+          lineY += lineHeight;
+        }
+        firstPart = false;
+        y += height + 3;
+        if (lines.length) {
+          doc.addPage();
+          y = pageStart = drawHeader(false);
+        }
+      }
+    }
+
+    const total = doc.getNumberOfPages();
+    for (let page = 1; page <= total; page++) {
+      doc.setPage(page);
+      doc.setDrawColor('#E3DADD').setLineWidth(0.23).line(margin, 285, pageWidth - margin, 285);
+      doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor('#545454');
+      doc.text('Página ' + page + ' de ' + total, pageWidth - margin, 291, { align: 'right' });
+    }
+    return doc;
   }
 
   shareButton.addEventListener('click', async () => {
     if (shareButton.disabled) return;
+    const search = catalogSearch.value.trim();
+    const products = filteredProducts(searchKey(search));
+    if (!products.length) {
+      pdfStatus.textContent = 'Nenhum produto corresponde aos filtros.';
+      return;
+    }
+    const selected = filterMonth.selectedOptions[0];
+    const monthName = filterMonth.value ? selected.textContent.trim() : '';
+    const year = month.getFullYear();
+    const scope = monthName ? monthName + ' / ' + year : 'Todos os meses';
+    const subtitle = scope + ' · ' + products.length + (products.length === 1 ? ' produto' : ' produtos');
+    const filename = 'Loja-Suplementos-' + (monthName
+      ? monthName.normalize('NFD').replace(/\p{M}/gu, '') + '-' + year : 'Catalogo') + '.pdf';
     shareButton.disabled = true;
+    pdfStatus.textContent = 'Gerando PDF...';
     try {
-      const payload = monthSharePayload();
-      if (!payload.text) {
-        showCatalogShareMessage('Nenhum produto cadastrado no mês selecionado.');
-        return;
-      }
-      const canShare = typeof navigator.share === 'function' &&
-        (payload.files.length === 0 || navigator.canShare?.({ files: payload.files }));
-      if (canShare) {
-        try {
-          showCatalogPanel(null);
-          await navigator.share(payload.files.length ? payload : { title: payload.title, text: payload.text });
-          return;
-        } catch (error) {
-          if (error.name === 'AbortError') return;
-        }
-      }
-      await downloadSharedProducts(payload);
+      const [Pdf, logo] = await Promise.all([loadCatalogPdfLibrary(), catalogPdfLogo()]);
+      const doc = await generateCatalogPdf(Pdf, products, subtitle, search, logo);
+      await doc.save(filename, { returnPromise: true });
+      pdfStatus.textContent = 'PDF gerado.';
     } catch (error) {
-      showCatalogShareMessage('Não foi possível preparar o compartilhamento: ' + error.message);
+      pdfStatus.textContent = 'Não foi possível gerar o PDF: ' + error.message;
     } finally {
       shareButton.disabled = false;
     }
