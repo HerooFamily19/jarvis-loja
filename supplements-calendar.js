@@ -1179,7 +1179,7 @@
       return;
     }
     if (action === 'group') {
-      if (item) await copyProductForGroup(item);
+      if (item) await sendCatalogProduct(item);
       return;
     }
     if (item && action === 'photo') {
@@ -1285,10 +1285,13 @@
       margin: 4px 0 0; padding: 4px 8px; background: #480000; overflow-wrap: anywhere;
     }
     #loja-share-template-form button[type="submit"] { justify-self: end; }
-    #loja-batch-dialog textarea {
-      width: 100%; color: #FFFFFF; background: #050505; border: 1px solid #480000;
-      border-radius: 6px; padding: 8px; font: inherit;
-    }
+    #loja-batch-queue-modal { background: #050505; border: 1px solid #480000; color: #FFFFFF; }
+    #loja-batch-queue-modal .loja-queue-product { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere; }
+    #loja-queue-photo { width: 86px; height: 86px; object-fit: contain; flex: none; background: #080808; border: 1px solid #480000; border-radius: 6px; }
+    #loja-queue-caption { white-space: pre-wrap; margin: 4px 0; }
+    #loja-queue-manual { width: 100%; background: #080808; color: #FFFFFF; border: 1px solid #480000; font: inherit; }
+    #loja-batch-queue-modal .loja-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    #supplements-calendar-workspace #loja-queue-send { background: #480000; border-color: #FFFFFF; }
     #loja-batch-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     #loja-batch-photos { list-style: none; margin: 8px 0 0; padding: 0; }
     #loja-batch-photos li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #480000; }
@@ -1502,17 +1505,33 @@
         <button type="submit">Salvar Modelo</button>
       </form>
     </dialog>
+    <dialog id="loja-batch-queue-modal" class="loja-dialog" aria-labelledby="loja-queue-title">
+      <header>
+        <h2 id="loja-queue-title">Envio sequencial</h2>
+        <button type="button" id="loja-queue-close" aria-label="Fechar fila" autofocus>✕</button>
+      </header>
+      <p id="loja-queue-progress" role="status"></p>
+      <div class="loja-queue-product">
+        <img id="loja-queue-photo" alt="" hidden>
+        <div><strong id="loja-queue-name"></strong><p id="loja-queue-caption"></p></div>
+      </div>
+      <p id="loja-queue-status" role="status"></p>
+      <textarea id="loja-queue-manual" aria-label="Legenda para copiar" rows="3" readonly hidden></textarea>
+      <div class="loja-queue-actions">
+        <button type="button" id="loja-queue-send"></button>
+        <button type="button" id="loja-queue-skip">⏭ Pular</button>
+        <button type="button" id="loja-queue-copy-caption">📋 Copiar legenda</button>
+        <button type="button" id="loja-queue-send-all">⚡ Enviar Todos de Uma Vez (Data na Base da Foto)</button>
+      </div>
+    </dialog>
     <dialog id="loja-batch-dialog" class="loja-dialog" aria-labelledby="loja-batch-title">
       <header>
         <h2 id="loja-batch-title">Enviar selecionados</h2>
         <button type="button" id="loja-batch-close" aria-label="Fechar envio em lote" autofocus>✕</button>
       </header>
       <p id="loja-batch-feedback" role="status"></p>
-      <textarea id="loja-batch-manual" aria-label="Lista para copiar no WhatsApp" rows="3" readonly hidden></textarea>
       <div id="loja-batch-actions">
-        <button type="button" id="loja-batch-copy-text">📋 Copiar lista</button>
         <button type="button" id="loja-batch-copy-grid">🖼 Copiar Imagem Única (Grade com Todos)</button>
-        <button type="button" id="loja-batch-retry-share" hidden>Compartilhar fotos e texto</button>
       </div>
       <ul id="loja-batch-photos"></ul>
     </dialog>
@@ -2169,13 +2188,22 @@
 
   const batchDialog = byId('loja-batch-dialog');
   const batchFeedback = byId('loja-batch-feedback');
-  const batchManual = byId('loja-batch-manual');
   const batchPhotos = byId('loja-batch-photos');
   const batchGridButton = byId('loja-batch-copy-grid');
-  const batchRetry = byId('loja-batch-retry-share');
   let batchContents;
 
   const batchProductDate = item => shortDate(item.date) + '/' + item.date.slice(0, 4);
+
+  function sharedPhotoFilename(name, index) {
+    const slug = searchKey(name).replace(/[^a-z0-9]+/g, '-').slice(0, 60);
+    return (index + 1) + '-' + (slug || 'produto') + '.jpg';
+  }
+
+  function buildShareEntry(item, index, template, data, stampedBytes, stamp = '') {
+    const name = shareProductName(item, template);
+    const bytes = stampedBytes || Uint8Array.from(atob(data.split(',')[1]), character => character.charCodeAt(0));
+    return { item, name, data, stamp, file: new File([bytes], sharedPhotoFilename(name, index), { type: 'image/jpeg' }) };
+  }
 
   async function readBatchPhoto(item, index, template) {
     let data;
@@ -2189,11 +2217,8 @@
     if (!validPhoto(data)) return { item, name, missing: Boolean(item.hasImage) };
     const stamp = template.stampOnImage ? sharePhotoLabel(item, template) : '';
     try {
-      const bytes = stamp
-        ? await canvasToPhotoBlob(await sharePhotoCanvas(data, stamp), 'image/jpeg', 0.94)
-        : Uint8Array.from(atob(data.split(',')[1]), character => character.charCodeAt(0));
-      const slug = searchKey(name).replace(/[^a-z0-9]+/g, '-').slice(0, 60);
-      return { item, name, data, stamp, file: new File([bytes], (index + 1) + '-' + (slug || 'produto') + '.jpg', { type: 'image/jpeg' }) };
+      const bytes = stamp ? await canvasToPhotoBlob(await sharePhotoCanvas(data, stamp), 'image/jpeg', 0.94) : null;
+      return buildShareEntry(item, index, template, data, bytes, stamp);
     } catch {
       return { item, name, data, stamp, missing: true };
     }
@@ -2202,7 +2227,7 @@
   function canShareBatch(files) {
     try {
       return files.length > 0 && typeof navigator.share === 'function' &&
-        typeof navigator.canShare === 'function' && navigator.canShare({ files });
+        (typeof navigator.canShare !== 'function' || navigator.canShare({ files }));
     } catch {
       return false;
     }
@@ -2214,19 +2239,6 @@
       return true;
     } catch {
       return false;
-    }
-  }
-
-  function showBatchCaption(text, copied, hasPhotos) {
-    batchManual.hidden = copied;
-    batchManual.value = text;
-    batchFeedback.textContent = copied
-      ? (hasPhotos ? '✅ Lista copiada! Cole no grupo com Ctrl + V e clique nas fotos abaixo para copiar/enviar:'
-        : '✅ Lista copiada! Cole no grupo com Ctrl + V.')
-      : 'A cópia automática foi bloqueada. Selecione e copie a lista abaixo.';
-    if (!copied) {
-      batchManual.focus();
-      batchManual.select();
     }
   }
 
@@ -2345,24 +2357,7 @@
     return canvasToPhotoPng(canvas);
   }
 
-  async function showBatchAssistant(entries, payload, copyPromise, canRetry) {
-    batchContents = { entries, payload };
-    batchPhotos.replaceChildren(...entries.map(batchPhotoRow));
-    batchRetry.hidden = !canRetry;
-    batchFeedback.textContent = 'Preparando a lista…';
-    batchManual.hidden = true;
-    batchDialog.showModal();
-    showBatchCaption(payload.text, await copyPromise, payload.files.length > 0);
-    if (entries.some(entry => entry.missing)) {
-      batchFeedback.textContent += ' Algumas fotos estão indisponíveis.';
-    }
-  }
-
   byId('loja-batch-close').addEventListener('click', () => batchDialog.close());
-  byId('loja-batch-copy-text').addEventListener('click', async () => {
-    const { text, files } = batchContents.payload;
-    showBatchCaption(text, await tryWriteBatchText(text), files.length > 0);
-  });
   batchGridButton.addEventListener('click', async () => {
     batchGridButton.disabled = true;
     try {
@@ -2371,15 +2366,6 @@
       batchGridButton.disabled = false;
     }
   });
-  batchRetry.addEventListener('click', async () => {
-    try {
-      await navigator.share(batchContents.payload);
-      batchDialog.close();
-    } catch (error) {
-      if (error.name !== 'AbortError') batchFeedback.textContent = 'Use a lista e os botões de copiar para enviar pelo WhatsApp.';
-    }
-  });
-
   batchSend.addEventListener('click', async () => {
     if (busyBatch) return;
     events = loadCalendar();
@@ -2388,25 +2374,9 @@
     busyBatch = true;
     catalogBatchStatus.textContent = 'Preparando envio…';
     updateCatalogSelection();
-    const template = readShareTemplate();
-    const text = formatShareCaption(products, template);
-    // Sem compartilhamento nativo, começa a cópia enquanto o clique ainda está ativo.
-    const nativeAvailable = typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
-    const earlyCopy = nativeAvailable ? null : tryWriteBatchText(text);
     try {
-      const entries = await Promise.all(products.map((item, index) => readBatchPhoto(item, index, template)));
-      const files = entries.flatMap(entry => entry.file ? [entry.file] : []);
-      const payload = { title: 'Produtos da Loja', text, files };
-      const canShare = canShareBatch(files) && !entries.some(entry => entry.missing);
-      if (canShare) {
-        try {
-          await navigator.share(payload);
-          return;
-        } catch (error) {
-          if (error.name === 'AbortError') return;
-        }
-      }
-      await showBatchAssistant(entries, payload, earlyCopy || tryWriteBatchText(text), canShare);
+      if (products.length === 1) await sendCatalogProduct(products[0]);
+      else await openShareQueue(products, readShareTemplate());
     } catch (error) {
       catalogBatchStatus.textContent = 'Não foi possível preparar o envio: ' + error.message;
     } finally {
@@ -2415,6 +2385,217 @@
       updateCatalogSelection();
     }
   });
+
+  const queueDialog = byId('loja-batch-queue-modal');
+  const queueProgress = byId('loja-queue-progress');
+  const queuePhoto = byId('loja-queue-photo');
+  const queueName = byId('loja-queue-name');
+  const queueCaption = byId('loja-queue-caption');
+  const queueStatus = byId('loja-queue-status');
+  const queueManual = byId('loja-queue-manual');
+  const queueSend = byId('loja-queue-send');
+  const queueSkip = byId('loja-queue-skip');
+  const queueCopyCaption = byId('loja-queue-copy-caption');
+  const queueSendAll = byId('loja-queue-send-all');
+  let currentShareQueue;
+
+  function queueStillOpen(queue) {
+    return currentShareQueue === queue && queueDialog.open;
+  }
+
+  function renderShareQueue() {
+    const queue = currentShareQueue;
+    const item = queue.products[queue.index];
+    const entry = queue.entries?.[queue.index];
+    const position = queue.index + 1;
+    queueProgress.textContent = 'Item ' + position + ' de ' + queue.products.length;
+    queueName.textContent = shareProductName(item, queue.template);
+    queueCaption.textContent = formatShareCaption([item], queue.template);
+    const photo = entry?.data || item.imageData;
+    queuePhoto.hidden = !validPhoto(photo);
+    if (!queuePhoto.hidden) queuePhoto.src = photo;
+    else queuePhoto.removeAttribute('src');
+    queueManual.hidden = true;
+    queueSend.textContent = '📲 Enviar Foto ' + position + '/' + queue.products.length + ' com Legenda';
+    queueSendAll.hidden = queue.products.length === 1;
+    queueSend.disabled = queueSkip.disabled = queueSendAll.disabled = queue.busy || !queue.entries;
+    queueCopyCaption.disabled = queue.busy;
+    queueStatus.textContent = queue.entries
+      ? (entry.file ? '' : 'Este item está sem foto disponível. Você pode compartilhar a legenda ou pular.')
+      : 'Carregando fotos…';
+  }
+
+  async function openShareQueue(products, template, prepared) {
+    const queue = { products, template, index: 0, busy: false, entries: prepared, stamped: null };
+    currentShareQueue = queue;
+    renderShareQueue();
+    queueDialog.showModal();
+    if (prepared) return;
+    try {
+      queue.entries = await Promise.all(products.map((item, index) => readBatchPhoto(item, index, template)));
+      if (queueStillOpen(queue)) renderShareQueue();
+    } catch (error) {
+      if (queueStillOpen(queue)) queueStatus.textContent = 'Não foi possível carregar a fila: ' + error.message;
+    }
+  }
+
+  function advanceShareQueue(queue) {
+    if (!queueStillOpen(queue)) return;
+    queue.index++;
+    queue.stamped = null;
+    if (queue.index >= queue.products.length) {
+      queueDialog.close();
+      catalogBatchStatus.textContent = 'Fila concluída.';
+    } else renderShareQueue();
+  }
+
+  async function copyQueueCaption(text) {
+    const copied = await tryWriteBatchText(text);
+    queueManual.value = text;
+    queueManual.hidden = copied;
+    if (!copied) { queueManual.focus(); queueManual.select(); }
+    queueStatus.textContent = copied
+      ? 'Legenda copiada. Cole no WhatsApp.'
+      : 'A cópia automática foi bloqueada. Copie a legenda abaixo.';
+  }
+
+  async function sendCatalogProduct(item) {
+    if (typeof navigator.share !== 'function' || (!item.hasImage && !validPhoto(item.imageData))) {
+      return copyProductForGroup(item);
+    }
+    const template = readShareTemplate();
+    let entry;
+    try {
+      entry = !template.stampOnImage && validPhoto(item.imageData)
+        ? buildShareEntry(item, 0, template, item.imageData)
+        : await readBatchPhoto(item, 0, template);
+    } catch {
+      return copyProductForGroup(item);
+    }
+    if (!entry.file || !canShareBatch([entry.file])) return copyProductForGroup(item);
+    try {
+      await navigator.share({ files: [entry.file], text: formatShareCaption([item], template) });
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      // Uma nova interação pode reativar o compartilhamento após a leitura do IndexedDB.
+      await openShareQueue([item], template, [entry]);
+      queueStatus.textContent = 'Toque em Enviar Foto para tentar novamente.';
+    }
+  }
+
+  byId('loja-queue-close').addEventListener('click', () => queueDialog.close());
+  queueSkip.addEventListener('click', () => advanceShareQueue(currentShareQueue));
+  queueCopyCaption.addEventListener('click', () => {
+    const queue = currentShareQueue;
+    return copyQueueCaption(formatShareCaption([queue.products[queue.index]], queue.template));
+  });
+
+  queueSend.addEventListener('click', async () => {
+    const queue = currentShareQueue;
+    if (!queue?.entries || queue.busy) return;
+    const entry = queue.entries[queue.index];
+    const text = formatShareCaption([entry.item], queue.template);
+    queue.busy = true;
+    renderShareQueue();
+    try {
+      if (entry.file ? canShareBatch([entry.file]) : typeof navigator.share === 'function') {
+        try {
+          await navigator.share(entry.file ? { files: [entry.file], text } : { text });
+          advanceShareQueue(queue);
+          return;
+        } catch (error) {
+          if (error.name === 'AbortError') return;
+        }
+      }
+      if (!queueStillOpen(queue)) return;
+      if (entry.data && typeof ClipboardItem === 'function' && navigator.clipboard?.write) {
+        try {
+          const png = groupPhotoDataPng(entry.data, entry.stamp);
+          png.catch(() => {});
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+          queueStatus.textContent = 'Foto copiada. Cole no WhatsApp, copie a legenda e avance com Pular.';
+          return;
+        } catch {
+          // A legenda ainda pode ser selecionada e copiada pelo usuário.
+        }
+      }
+      await copyQueueCaption(text);
+    } finally {
+      queue.busy = false;
+      if (queueStillOpen(queue)) {
+        queueSend.disabled = queueSkip.disabled = queueSendAll.disabled = queueCopyCaption.disabled = false;
+      }
+    }
+  });
+
+  async function stampRemainingQueuePhotos(queue) {
+    const remaining = queue.entries.slice(queue.index);
+    return Promise.all(remaining.filter(entry => validPhoto(entry.data)).map(async (entry, index) => {
+      const date = shortDate(entry.item.date) + '/' + entry.item.date.slice(2, 4);
+      const canvas = await sharePhotoCanvas(entry.data, date);
+      const jpeg = await canvasToPhotoBlob(canvas, 'image/jpeg', 0.94);
+      return { ...entry, stamp: date, file: new File([jpeg], sharedPhotoFilename(entry.name, index), { type: 'image/jpeg' }) };
+    }));
+  }
+
+  queueSendAll.addEventListener('click', async () => {
+    const queue = currentShareQueue;
+    if (!queue?.entries || queue.busy) return;
+    queue.busy = true;
+    renderShareQueue();
+    try {
+      const prepared = Boolean(queue.stamped);
+      if (!prepared) {
+        queueStatus.textContent = 'Preparando cópias com a data estampada…';
+        queue.stamped = await stampRemainingQueuePhotos(queue);
+      }
+      if (!queueStillOpen(queue)) return;
+      if (!queue.stamped.length) {
+        queueStatus.textContent = 'Nenhuma foto disponível nos itens restantes.';
+        return;
+      }
+      const files = queue.stamped.map(entry => entry.file);
+      const missingCount = queue.products.length - queue.index - files.length;
+      if (canShareBatch(files)) {
+        try {
+          // As datas já estão nas imagens, sem uma lista de datas no texto do envio.
+          await navigator.share({ files });
+          if (queueStillOpen(queue)) {
+            queueDialog.close();
+            catalogBatchStatus.textContent = missingCount
+              ? 'Fotos encaminhadas ao compartilhamento. ' + missingCount + ' item(ns) sem foto.'
+              : 'Fotos encaminhadas ao compartilhamento.';
+          }
+          return;
+        } catch (error) {
+          if (error.name === 'AbortError') return;
+          if (!prepared && queueStillOpen(queue)) {
+            queueStatus.textContent = 'Fotos prontas. Toque em Enviar Todos novamente para compartilhar.';
+            return;
+          }
+        }
+      }
+      if (queueStillOpen(queue)) {
+        queueDialog.close();
+        showStampedBatchAssistant(queue.stamped, missingCount);
+      }
+    } catch (error) {
+      if (queueStillOpen(queue)) queueStatus.textContent = 'Não foi possível preparar as fotos: ' + error.message;
+    } finally {
+      queue.busy = false;
+      if (queueStillOpen(queue)) {
+        queueSend.disabled = queueSkip.disabled = queueSendAll.disabled = queueCopyCaption.disabled = false;
+      }
+    }
+  });
+
+  function showStampedBatchAssistant(entries, missingCount) {
+    batchContents = { entries };
+    batchPhotos.replaceChildren(...entries.map(batchPhotoRow));
+    batchFeedback.textContent = 'Copie a grade ou as fotos com a data estampada para colar no WhatsApp.' +
+      (missingCount ? ' ' + missingCount + ' item(ns) sem foto disponível.' : '');
+    batchDialog.showModal();
+  }
 
   const photoFeedbacks = new Map();
   for (const productList of [catalogList, list, byId('loja-radar-list')]) {
