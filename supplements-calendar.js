@@ -1483,14 +1483,15 @@
       <form id="loja-share-template-form">
         <label>Estilo da legenda na foto
           <select id="loja-share-template-mode" autofocus>
-            <option value="short_date">Só a Data (ex: 11/02)</option>
-            <option value="date_and_name">Data + Nome do Produto (ex: 11/02 — Best Whey Toddy)</option>
+            <option value="full_date_short_year" selected>Só a Data Completa (ex: 03/02/27)</option>
+            <option value="short_date">Só a Data Curta (ex: 03/02)</option>
+            <option value="date_and_name">Data + Nome (ex: 03/02/27 — ZMA - Adaptogen)</option>
             <option value="custom">Mensagem Completa (Cabeçalho + Itens + Rodapé)</option>
           </select>
         </label>
         <label>Cabeçalho opcional<input type="text" id="loja-share-template-header"></label>
         <label>Rodapé opcional<input type="text" id="loja-share-template-footer"></label>
-        <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-strip"> Remover prefixo “01 Unid -”</label>
+        <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-strip"> Remover prefixo de quantidade (ex: 01 Unid -, 02 Unid -)</label>
         <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-stamp"> Estampar data/nome na base da foto ao enviar</label>
         <section aria-labelledby="loja-share-template-preview-title">
           <strong id="loja-share-template-preview-title">Pré-visualização da legenda</strong>
@@ -1968,12 +1969,12 @@
   let groupCopyBusy = false;
 
   const shareTemplateDefaults = Object.freeze({
-    mode: 'date_and_name', header: '', stripQty: true, footer: '', stampOnImage: false
+    mode: 'full_date_short_year', header: '', stripQty: true, footer: '', stampOnImage: false
   });
 
   function normalizeShareTemplate(value) {
     return {
-      mode: ['short_date', 'date_and_name', 'custom'].includes(value?.mode) ? value.mode : shareTemplateDefaults.mode,
+      mode: ['full_date_short_year', 'short_date', 'date_and_name', 'custom'].includes(value?.mode) ? value.mode : shareTemplateDefaults.mode,
       header: typeof value?.header === 'string' ? value.header.trim() : '',
       stripQty: typeof value?.stripQty === 'boolean' ? value.stripQty : shareTemplateDefaults.stripQty,
       footer: typeof value?.footer === 'string' ? value.footer.trim() : '',
@@ -1991,7 +1992,7 @@
 
   function shareProductName(item, template) {
     const name = cleanProduct(item.product).replace(/\s+/gu, ' ').trim();
-    return template.stripQty ? name.replace(/^\d+\s+unid(?:ades?)?\.?(?:\s*[-–—:]\s*|\s+)/iu, '') || name : name;
+    return template.stripQty ? name.replace(/^\d+\s*unid(?:ade)?s?\.?(?:\s*[-–—:]\s*|\s+)/iu, '') || name : name;
   }
 
   function sharePhotoLabel(item, template) {
@@ -1999,10 +2000,16 @@
   }
 
   function formatShareCaption(products, template) {
-    const lines = products.map(item => template.mode === 'short_date'
-      ? shortDate(item.date) : sharePhotoLabel(item, template));
-    if (template.mode !== 'custom') return lines.join('\n');
-    const list = lines.map(line => '• ' + line).join('\n');
+    if (template.mode === 'short_date') {
+      return products.map(item => shortDate(item.date)).join('\n');
+    }
+    if (template.mode !== 'custom') {
+      return products.map(item => {
+        const date = shortDate(item.date) + '/' + item.date.slice(2, 4);
+        return template.mode === 'date_and_name' ? date + ' — ' + shareProductName(item, template) : date;
+      }).join('\n');
+    }
+    const list = products.map(item => '• ' + sharePhotoLabel(item, template)).join('\n');
     return [template.header, list, template.footer].filter(Boolean).join('\n\n');
   }
 
