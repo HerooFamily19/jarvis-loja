@@ -1495,7 +1495,7 @@
         <label>Cabeçalho opcional<input type="text" id="loja-share-template-header"></label>
         <label>Rodapé opcional<input type="text" id="loja-share-template-footer"></label>
         <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-strip"> Remover prefixo de quantidade (ex: 01 Unid -, 02 Unid -)</label>
-        <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-stamp"> Estampar data/nome na base da foto ao enviar</label>
+        <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-stamp" checked disabled> Estampar data na base da foto ao enviar (automático)</label>
         <section aria-labelledby="loja-share-template-preview-title">
           <strong id="loja-share-template-preview-title">Pré-visualização da legenda</strong>
           <pre id="loja-share-template-preview" aria-live="polite"></pre>
@@ -1988,7 +1988,7 @@
   let groupCopyBusy = false;
 
   const shareTemplateDefaults = Object.freeze({
-    mode: 'full_date_short_year', header: '', stripQty: true, footer: '', stampOnImage: false
+    mode: 'full_date_short_year', header: '', stripQty: true, footer: '', stampOnImage: true
   });
 
   function normalizeShareTemplate(value) {
@@ -1997,7 +1997,7 @@
       header: typeof value?.header === 'string' ? value.header.trim() : '',
       stripQty: typeof value?.stripQty === 'boolean' ? value.stripQty : shareTemplateDefaults.stripQty,
       footer: typeof value?.footer === 'string' ? value.footer.trim() : '',
-      stampOnImage: value?.stampOnImage === true
+      stampOnImage: shareTemplateDefaults.stampOnImage
     };
   }
 
@@ -2014,6 +2014,10 @@
     return template.stripQty ? name.replace(/^\d+\s*unid(?:ade)?s?\.?(?:\s*[-–—:]\s*|\s+)/iu, '') || name : name;
   }
 
+  function shareStampDate(item) {
+    return shortDate(item.date) + '/' + item.date.slice(2, 4);
+  }
+
   function sharePhotoLabel(item, template) {
     return shortDate(item.date) + ' — ' + shareProductName(item, template);
   }
@@ -2024,7 +2028,7 @@
     }
     if (template.mode !== 'custom') {
       return products.map(item => {
-        const date = shortDate(item.date) + '/' + item.date.slice(2, 4);
+        const date = shareStampDate(item);
         return template.mode === 'date_and_name' ? date + ' — ' + shareProductName(item, template) : date;
       }).join('\n');
     }
@@ -2046,7 +2050,7 @@
   function draftShareTemplate() {
     return normalizeShareTemplate({
       mode: templateMode.value, header: templateHeader.value, footer: templateFooter.value,
-      stripQty: templateStrip.checked, stampOnImage: templateStamp.checked
+      stripQty: templateStrip.checked
     });
   }
 
@@ -2058,7 +2062,7 @@
     ];
     templatePreview.textContent = formatShareCaption(products, template);
     templateStampPreview.hidden = !template.stampOnImage;
-    templateStampPreview.textContent = 'Faixa na foto: ' + sharePhotoLabel(products[0], template);
+    templateStampPreview.textContent = 'Faixa na foto: ' + shareStampDate(products[0]);
     templateHeader.disabled = templateFooter.disabled = template.mode !== 'custom';
   }
 
@@ -2112,21 +2116,28 @@
     const image = new Image();
     image.src = photo;
     await image.decode();
+    return drawSharePhoto(image, label);
+  }
+
+  function drawSharePhoto(image, label) {
     const canvas = document.createElement('canvas');
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(image, 0, 0);
     if (label) {
-      const height = Math.min(canvas.height, Math.max(1, Math.round(Math.min(canvas.width * 0.095, canvas.height * 0.19))));
+      const height = Math.max(1, Math.round(canvas.height * 0.11));
       const y = canvas.height - height;
-      const inset = Math.floor(canvas.width * 0.035);
-      ctx.fillStyle = 'rgba(72, 0, 0, 0.86)';
+      const border = Math.min(3, height);
+      ctx.fillStyle = 'rgba(5, 5, 5, 0.88)';
       ctx.fillRect(0, y, canvas.width, height);
+      ctx.fillStyle = '#480000';
+      ctx.fillRect(0, y, canvas.width, border);
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold ' + Math.max(1, Math.floor(height * 0.53)) + 'px sans-serif';
+      ctx.font = 'bold ' + Math.max(1, Math.floor((height - border) * 0.62)) + 'px sans-serif';
+      ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, inset, y + height / 2, canvas.width - 2 * inset);
+      ctx.fillText(label, canvas.width / 2, y + (height + border) / 2, canvas.width * 0.92);
     }
     return canvas;
   }
@@ -2135,9 +2146,9 @@
     return canvasToPhotoPng(await sharePhotoCanvas(photo, label));
   }
 
-  async function groupPhotoPng(event, template) {
+  async function groupPhotoPng(event) {
     const photo = await JarvisLojaPhotoDB.getPhoto(event.id) || event.imageData;
-    return groupPhotoDataPng(photo, template.stampOnImage ? sharePhotoLabel(event, template) : '');
+    return groupPhotoDataPng(photo, shareStampDate(event));
   }
 
   async function copyGroupCaption() {
@@ -2168,7 +2179,7 @@
           typeof navigator.clipboard?.write === 'function') {
         try {
           // A escrita começa no clique enquanto o PNG é preparado, preservando a ativação do navegador.
-          const pngBlob = groupPhotoPng(item, template);
+          const pngBlob = groupPhotoPng(item);
           pngBlob.catch(() => {});
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
           groupStatus.textContent = '✅ Foto copiada! Abra o grupo do WhatsApp e aperte Ctrl + V';
@@ -2199,10 +2210,12 @@
     return (index + 1) + '-' + (slug || 'produto') + '.jpg';
   }
 
-  function buildShareEntry(item, index, template, data, stampedBytes, stamp = '') {
+  function buildShareEntry(item, index, template, data, stampedBytes) {
     const name = shareProductName(item, template);
-    const bytes = stampedBytes || Uint8Array.from(atob(data.split(',')[1]), character => character.charCodeAt(0));
-    return { item, name, data, stamp, file: new File([bytes], sharedPhotoFilename(name, index), { type: 'image/jpeg' }) };
+    return {
+      item, name, data, stamp: shareStampDate(item),
+      file: new File([stampedBytes], sharedPhotoFilename(name, index), { type: 'image/jpeg' })
+    };
   }
 
   async function readBatchPhoto(item, index, template) {
@@ -2215,10 +2228,10 @@
     if (!validPhoto(data)) data = item.imageData;
     const name = shareProductName(item, template);
     if (!validPhoto(data)) return { item, name, missing: Boolean(item.hasImage) };
-    const stamp = template.stampOnImage ? sharePhotoLabel(item, template) : '';
+    const stamp = shareStampDate(item);
     try {
-      const bytes = stamp ? await canvasToPhotoBlob(await sharePhotoCanvas(data, stamp), 'image/jpeg', 0.94) : null;
-      return buildShareEntry(item, index, template, data, bytes, stamp);
+      const bytes = await canvasToPhotoBlob(await sharePhotoCanvas(data, stamp), 'image/jpeg', 0.94);
+      return buildShareEntry(item, index, template, data, bytes);
     } catch {
       return { item, name, data, stamp, missing: true };
     }
@@ -2426,7 +2439,7 @@
   }
 
   async function openShareQueue(products, template, prepared) {
-    const queue = { products, template, index: 0, busy: false, entries: prepared, stamped: null };
+    const queue = { products, template, index: 0, busy: false, entries: prepared };
     currentShareQueue = queue;
     renderShareQueue();
     queueDialog.showModal();
@@ -2442,7 +2455,6 @@
   function advanceShareQueue(queue) {
     if (!queueStillOpen(queue)) return;
     queue.index++;
-    queue.stamped = null;
     if (queue.index >= queue.products.length) {
       queueDialog.close();
       catalogBatchStatus.textContent = 'Fila concluída.';
@@ -2466,9 +2478,17 @@
     const template = readShareTemplate();
     let entry;
     try {
-      entry = !template.stampOnImage && validPhoto(item.imageData)
-        ? buildShareEntry(item, 0, template, item.imageData)
-        : await readBatchPhoto(item, 0, template);
+      const row = Array.from(catalogList.children).find(child => child.dataset.eventId === item.id);
+      const img = row?.querySelector('.loja-product-thumbnail img');
+      // Usa a miniatura já decodificada para manter a ativação do clique no compartilhamento nativo.
+      if (img?.complete && img.naturalWidth && validPhoto(item.imageData) && img.src === item.imageData) {
+        const jpeg = drawSharePhoto(img, shareStampDate(item)).toDataURL('image/jpeg', 0.94);
+        if (!validPhoto(jpeg)) throw new Error('Conversão da foto indisponível');
+        const bytes = Uint8Array.from(atob(jpeg.split(',')[1]), character => character.charCodeAt(0));
+        entry = buildShareEntry(item, 0, template, item.imageData, bytes);
+      } else {
+        entry = await readBatchPhoto(item, 0, template);
+      }
     } catch {
       return copyProductForGroup(item);
     }
@@ -2528,33 +2548,18 @@
     }
   });
 
-  async function stampRemainingQueuePhotos(queue) {
-    const remaining = queue.entries.slice(queue.index);
-    return Promise.all(remaining.filter(entry => validPhoto(entry.data)).map(async (entry, index) => {
-      const date = shortDate(entry.item.date) + '/' + entry.item.date.slice(2, 4);
-      const canvas = await sharePhotoCanvas(entry.data, date);
-      const jpeg = await canvasToPhotoBlob(canvas, 'image/jpeg', 0.94);
-      return { ...entry, stamp: date, file: new File([jpeg], sharedPhotoFilename(entry.name, index), { type: 'image/jpeg' }) };
-    }));
-  }
-
   queueSendAll.addEventListener('click', async () => {
     const queue = currentShareQueue;
     if (!queue?.entries || queue.busy) return;
     queue.busy = true;
     renderShareQueue();
     try {
-      const prepared = Boolean(queue.stamped);
-      if (!prepared) {
-        queueStatus.textContent = 'Preparando cópias com a data estampada…';
-        queue.stamped = await stampRemainingQueuePhotos(queue);
-      }
-      if (!queueStillOpen(queue)) return;
-      if (!queue.stamped.length) {
+      const entries = queue.entries.slice(queue.index).filter(entry => entry.file);
+      if (!entries.length) {
         queueStatus.textContent = 'Nenhuma foto disponível nos itens restantes.';
         return;
       }
-      const files = queue.stamped.map(entry => entry.file);
+      const files = entries.map(entry => entry.file);
       const missingCount = queue.products.length - queue.index - files.length;
       if (canShareBatch(files)) {
         try {
@@ -2569,15 +2574,11 @@
           return;
         } catch (error) {
           if (error.name === 'AbortError') return;
-          if (!prepared && queueStillOpen(queue)) {
-            queueStatus.textContent = 'Fotos prontas. Toque em Enviar Todos novamente para compartilhar.';
-            return;
-          }
         }
       }
       if (queueStillOpen(queue)) {
         queueDialog.close();
-        showStampedBatchAssistant(queue.stamped, missingCount);
+        showStampedBatchAssistant(entries, missingCount);
       }
     } catch (error) {
       if (queueStillOpen(queue)) queueStatus.textContent = 'Não foi possível preparar as fotos: ' + error.message;
