@@ -5,6 +5,7 @@
   const CALENDAR_KEY = 'jarvis_supplements_calendar_v1';
   const FILES_KEY = 'jarvis_loja_files_v1';
   const EXCLUDED_KEY = 'jarvis_loja_notepad_exclusions_v1';
+  const SHARE_TEMPLATE_KEY = 'jarvis_loja_share_template_v1';
   const FILE_HEADING = /^--- Arquivo assimilado: (.+) ---$/u;
   const NOTEPAD_SOURCE = 'notepad';
   const legacyMonthPrefix = /^\d{2}\/\d{4}\s*-\s*/;
@@ -1242,7 +1243,7 @@
   const backupButton = byId('loja-backup');
   const restoreButton = byId('loja-restore');
   const restoreInput = byId('loja-restore-file');
-  const backupKeys = [CALENDAR_KEY, NOTEPAD_KEY, FILES_KEY, EXCLUDED_KEY];
+  const backupKeys = [CALENDAR_KEY, NOTEPAD_KEY, FILES_KEY, EXCLUDED_KEY, SHARE_TEMPLATE_KEY];
 
   const catalogStyles = document.createElement('style');
   catalogStyles.textContent = String.raw`
@@ -1264,6 +1265,26 @@
       background: #480000; border: 1px solid #FFFFFF; color: #FFFFFF; white-space: normal;
     }
     #loja-catalog-modal .loja-catalog-footer { flex-wrap: wrap; }
+    #loja-share-template-dialog {
+      background: #050505; color: #FFFFFF; border: 1px solid #480000;
+    }
+    #loja-share-template-form { display: grid; gap: 8px; }
+    #loja-share-template-form label { display: grid; gap: 4px; font-size: 13px; }
+    #loja-share-template-form :is(select, input[type="text"]), #loja-share-template-preview {
+      box-sizing: border-box; width: 100%; min-width: 0; background: #080808; color: #FFFFFF;
+      border: 1px solid #480000; border-radius: 6px; padding: 6px 8px; font: inherit;
+    }
+    #loja-share-template-form .loja-template-toggle {
+      display: flex; align-items: center; gap: 6px;
+    }
+    #loja-share-template-form input[type="checkbox"] { accent-color: #8A0000; }
+    #loja-share-template-preview {
+      margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow: auto;
+    }
+    #loja-share-template-stamp-preview {
+      margin: 4px 0 0; padding: 4px 8px; background: #480000; overflow-wrap: anywhere;
+    }
+    #loja-share-template-form button[type="submit"] { justify-self: end; }
     #loja-batch-dialog textarea {
       width: 100%; color: #FFFFFF; background: #050505; border: 1px solid #480000;
       border-radius: 6px; padding: 8px; font: inherit;
@@ -1425,6 +1446,7 @@
           </select></label>
         </section>
         <footer class="loja-catalog-footer" aria-label="Ações do catálogo">
+          <button type="button" id="loja-share-template-open" aria-haspopup="dialog" aria-controls="loja-share-template-dialog">✏️ Texto</button>
           <button type="button" id="loja-batch-send" hidden>📲 Enviar Selecionados (0)</button>
           <p id="loja-catalog-pdf-status" role="status"></p>
           <button type="button" class="loja-catalog-icon" id="loja-share-group-btn"
@@ -1452,6 +1474,32 @@
           </button>
         </footer>
       </div>
+    </dialog>
+    <dialog id="loja-share-template-dialog" class="loja-dialog" aria-labelledby="loja-share-template-title">
+      <header>
+        <h2 id="loja-share-template-title">Legenda da foto</h2>
+        <button type="button" id="loja-share-template-close" aria-label="Fechar editor de legenda">✕</button>
+      </header>
+      <form id="loja-share-template-form">
+        <label>Estilo da legenda na foto
+          <select id="loja-share-template-mode" autofocus>
+            <option value="short_date">Só a Data (ex: 11/02)</option>
+            <option value="date_and_name">Data + Nome do Produto (ex: 11/02 — Best Whey Toddy)</option>
+            <option value="custom">Mensagem Completa (Cabeçalho + Itens + Rodapé)</option>
+          </select>
+        </label>
+        <label>Cabeçalho opcional<input type="text" id="loja-share-template-header"></label>
+        <label>Rodapé opcional<input type="text" id="loja-share-template-footer"></label>
+        <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-strip"> Remover prefixo “01 Unid -”</label>
+        <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-stamp"> Estampar data/nome na base da foto ao enviar</label>
+        <section aria-labelledby="loja-share-template-preview-title">
+          <strong id="loja-share-template-preview-title">Pré-visualização da legenda</strong>
+          <pre id="loja-share-template-preview" aria-live="polite"></pre>
+          <p id="loja-share-template-stamp-preview" hidden></p>
+        </section>
+        <p id="loja-share-template-status" role="status" hidden></p>
+        <button type="submit">Salvar Modelo</button>
+      </form>
     </dialog>
     <dialog id="loja-batch-dialog" class="loja-dialog" aria-labelledby="loja-batch-title">
       <header>
@@ -1919,6 +1967,100 @@
   let groupText = '';
   let groupCopyBusy = false;
 
+  const shareTemplateDefaults = Object.freeze({
+    mode: 'date_and_name', header: '', stripQty: true, footer: '', stampOnImage: false
+  });
+
+  function normalizeShareTemplate(value) {
+    return {
+      mode: ['short_date', 'date_and_name', 'custom'].includes(value?.mode) ? value.mode : shareTemplateDefaults.mode,
+      header: typeof value?.header === 'string' ? value.header.trim() : '',
+      stripQty: typeof value?.stripQty === 'boolean' ? value.stripQty : shareTemplateDefaults.stripQty,
+      footer: typeof value?.footer === 'string' ? value.footer.trim() : '',
+      stampOnImage: value?.stampOnImage === true
+    };
+  }
+
+  function readShareTemplate() {
+    try {
+      return normalizeShareTemplate(JSON.parse(localStorage.getItem(SHARE_TEMPLATE_KEY)));
+    } catch {
+      return { ...shareTemplateDefaults };
+    }
+  }
+
+  function shareProductName(item, template) {
+    const name = cleanProduct(item.product).replace(/\s+/gu, ' ').trim();
+    return template.stripQty ? name.replace(/^\d+\s+unid(?:ades?)?\.?(?:\s*[-–—:]\s*|\s+)/iu, '') || name : name;
+  }
+
+  function sharePhotoLabel(item, template) {
+    return shortDate(item.date) + ' — ' + shareProductName(item, template);
+  }
+
+  function formatShareCaption(products, template) {
+    const lines = products.map(item => template.mode === 'short_date'
+      ? shortDate(item.date) : sharePhotoLabel(item, template));
+    if (template.mode !== 'custom') return lines.join('\n');
+    const list = lines.map(line => '• ' + line).join('\n');
+    return [template.header, list, template.footer].filter(Boolean).join('\n\n');
+  }
+
+  const templateDialog = byId('loja-share-template-dialog');
+  const templateForm = byId('loja-share-template-form');
+  const templateMode = byId('loja-share-template-mode');
+  const templateHeader = byId('loja-share-template-header');
+  const templateFooter = byId('loja-share-template-footer');
+  const templateStrip = byId('loja-share-template-strip');
+  const templateStamp = byId('loja-share-template-stamp');
+  const templatePreview = byId('loja-share-template-preview');
+  const templateStampPreview = byId('loja-share-template-stamp-preview');
+  const templateStatus = byId('loja-share-template-status');
+
+  function draftShareTemplate() {
+    return normalizeShareTemplate({
+      mode: templateMode.value, header: templateHeader.value, footer: templateFooter.value,
+      stripQty: templateStrip.checked, stampOnImage: templateStamp.checked
+    });
+  }
+
+  function renderShareTemplatePreview() {
+    const template = draftShareTemplate();
+    const selected = filteredProducts('', true).filter(item => catalogSelection.has(item.id));
+    const products = selected.length ? selected : [
+      filteredProducts(searchKey(catalogSearch.value))[0] || { product: '01 Unid - Best Whey Toddy', date: '2027-02-11' }
+    ];
+    templatePreview.textContent = formatShareCaption(products, template);
+    templateStampPreview.hidden = !template.stampOnImage;
+    templateStampPreview.textContent = 'Faixa na foto: ' + sharePhotoLabel(products[0], template);
+    templateHeader.disabled = templateFooter.disabled = template.mode !== 'custom';
+  }
+
+  byId('loja-share-template-open').addEventListener('click', () => {
+    const template = readShareTemplate();
+    templateMode.value = template.mode;
+    templateHeader.value = template.header;
+    templateFooter.value = template.footer;
+    templateStrip.checked = template.stripQty;
+    templateStamp.checked = template.stampOnImage;
+    templateStatus.hidden = true;
+    renderShareTemplatePreview();
+    templateDialog.showModal();
+  });
+  byId('loja-share-template-close').addEventListener('click', () => templateDialog.close());
+  templateForm.addEventListener('input', renderShareTemplatePreview);
+  templateForm.addEventListener('change', renderShareTemplatePreview);
+  templateForm.addEventListener('submit', event => {
+    event.preventDefault();
+    try {
+      localStorage.setItem(SHARE_TEMPLATE_KEY, JSON.stringify(draftShareTemplate()));
+      templateDialog.close();
+    } catch {
+      templateStatus.textContent = 'Não foi possível salvar o modelo neste navegador.';
+      templateStatus.hidden = false;
+    }
+  });
+
   function productWhatsAppText(item) {
     const oneLine = value => value.replace(/\s+/gu, ' ').trim();
     const name = oneLine(cleanProduct(item.product));
@@ -1928,13 +2070,18 @@
       (notes ? '\nℹ️ ' + notes : '');
   }
 
-  function canvasToPhotoPng(canvas) {
+  function canvasToPhotoBlob(canvas, type, quality) {
     return new Promise((resolve, reject) => {
-      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Conversão para PNG indisponível')), 'image/png');
+      canvas.toBlob(blob => blob && blob.type === type ? resolve(blob) : reject(new Error('Conversão da imagem indisponível')),
+        type, quality);
     });
   }
 
-  async function groupPhotoDataPng(photo) {
+  function canvasToPhotoPng(canvas) {
+    return canvasToPhotoBlob(canvas, 'image/png');
+  }
+
+  async function sharePhotoCanvas(photo, label = '') {
     if (!validPhoto(photo)) throw new Error('Foto não disponível');
     const image = new Image();
     image.src = photo;
@@ -1942,13 +2089,29 @@
     const canvas = document.createElement('canvas');
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;
-    canvas.getContext('2d').drawImage(image, 0, 0);
-    return canvasToPhotoPng(canvas);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    if (label) {
+      const height = Math.min(canvas.height, Math.max(1, Math.round(Math.min(canvas.width * 0.095, canvas.height * 0.19))));
+      const y = canvas.height - height;
+      const inset = Math.floor(canvas.width * 0.035);
+      ctx.fillStyle = 'rgba(72, 0, 0, 0.86)';
+      ctx.fillRect(0, y, canvas.width, height);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold ' + Math.max(1, Math.floor(height * 0.53)) + 'px sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, inset, y + height / 2, canvas.width - 2 * inset);
+    }
+    return canvas;
   }
 
-  async function groupPhotoPng(event) {
+  async function groupPhotoDataPng(photo, label) {
+    return canvasToPhotoPng(await sharePhotoCanvas(photo, label));
+  }
+
+  async function groupPhotoPng(event, template) {
     const photo = await JarvisLojaPhotoDB.getPhoto(event.id) || event.imageData;
-    return groupPhotoDataPng(photo);
+    return groupPhotoDataPng(photo, template.stampOnImage ? sharePhotoLabel(event, template) : '');
   }
 
   async function copyGroupCaption() {
@@ -1969,7 +2132,8 @@
     if (groupCopyBusy) return;
     groupCopyBusy = true;
     try {
-      groupText = productWhatsAppText(item);
+      const template = readShareTemplate();
+      groupText = formatShareCaption([item], template);
       groupNotice.hidden = false;
       groupCopyText.hidden = groupManualText.hidden = true;
       groupStatus.textContent = 'Preparando para copiar…';
@@ -1978,7 +2142,7 @@
           typeof navigator.clipboard?.write === 'function') {
         try {
           // A escrita começa no clique enquanto o PNG é preparado, preservando a ativação do navegador.
-          const pngBlob = groupPhotoPng(item);
+          const pngBlob = groupPhotoPng(item, template);
           pngBlob.catch(() => {});
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
           groupStatus.textContent = '✅ Foto copiada! Abra o grupo do WhatsApp e aperte Ctrl + V';
@@ -2004,15 +2168,9 @@
   const batchRetry = byId('loja-batch-retry-share');
   let batchContents;
 
-  const batchProductName = item => cleanProduct(item.product).replace(/\s+/gu, ' ').trim();
   const batchProductDate = item => shortDate(item.date) + '/' + item.date.slice(0, 4);
 
-  function batchText(products) {
-    return '🔥 *DESTAQUES DA LOJA*\n\n' + products.map(item =>
-      '• *' + batchProductName(item) + '* — Validade: ' + batchProductDate(item)).join('\n');
-  }
-
-  async function readBatchPhoto(item, index) {
+  async function readBatchPhoto(item, index, template) {
     let data;
     try {
       data = await JarvisLojaPhotoDB.getPhoto(item.id);
@@ -2020,13 +2178,17 @@
       // A cópia já carregada permite exportar se a consulta ao banco falhar.
     }
     if (!validPhoto(data)) data = item.imageData;
-    if (!validPhoto(data)) return { item, missing: Boolean(item.hasImage) };
+    const name = shareProductName(item, template);
+    if (!validPhoto(data)) return { item, name, missing: Boolean(item.hasImage) };
+    const stamp = template.stampOnImage ? sharePhotoLabel(item, template) : '';
     try {
-      const bytes = Uint8Array.from(atob(data.split(',')[1]), character => character.charCodeAt(0));
-      const slug = searchKey(batchProductName(item)).replace(/[^a-z0-9]+/g, '-').slice(0, 60);
-      return { item, data, file: new File([bytes], (index + 1) + '-' + (slug || 'produto') + '.jpg', { type: 'image/jpeg' }) };
+      const bytes = stamp
+        ? await canvasToPhotoBlob(await sharePhotoCanvas(data, stamp), 'image/jpeg', 0.94)
+        : Uint8Array.from(atob(data.split(',')[1]), character => character.charCodeAt(0));
+      const slug = searchKey(name).replace(/[^a-z0-9]+/g, '-').slice(0, 60);
+      return { item, name, data, stamp, file: new File([bytes], (index + 1) + '-' + (slug || 'produto') + '.jpg', { type: 'image/jpeg' }) };
     } catch {
-      return { item, missing: true };
+      return { item, name, data, stamp, missing: true };
     }
   }
 
@@ -2077,7 +2239,7 @@
 
   function batchPhotoRow(entry) {
     const row = document.createElement('li'), title = document.createElement('strong');
-    title.textContent = batchProductName(entry.item);
+    title.textContent = entry.name;
     if (entry.data) {
       const thumb = document.createElement('button'), button = document.createElement('button');
       thumb.type = button.type = 'button';
@@ -2089,7 +2251,7 @@
       img.alt = '';
       img.loading = 'lazy';
       thumb.append(img);
-      const copy = () => copyBatchImage(() => groupPhotoDataPng(entry.data), '✅ Foto copiada! Cole no grupo com Ctrl + V.');
+      const copy = () => copyBatchImage(() => groupPhotoDataPng(entry.data, entry.stamp), '✅ Foto copiada! Cole no grupo com Ctrl + V.');
       thumb.addEventListener('click', copy);
       button.addEventListener('click', copy);
       row.append(thumb, title, button);
@@ -2112,7 +2274,7 @@
       const cards = entries.slice(i, i + columns).map(entry => {
         const lines = [];
         let line = '';
-        for (const word of batchProductName(entry.item).split(' ')) {
+        for (const word of entry.name.split(' ')) {
           if (line && ctx.measureText(line + ' ' + word).width > cardWidth - 32) {
             lines.push(line);
             line = word;
@@ -2150,16 +2312,14 @@
         let image;
         if (card.entry.data) {
           try {
-            image = new Image();
-            image.src = card.entry.data;
-            await image.decode();
+            image = await sharePhotoCanvas(card.entry.data, card.entry.stamp);
           } catch {
             image = null;
           }
         }
         if (image) {
-          const fit = Math.min(photoWidth / image.naturalWidth, photoHeight / image.naturalHeight);
-          const w = image.naturalWidth * fit, h = image.naturalHeight * fit;
+          const fit = Math.min(photoWidth / image.width, photoHeight / image.height);
+          const w = image.width * fit, h = image.height * fit;
           ctx.drawImage(image, x + (cardWidth - w) / 2, y + 16 + (photoHeight - h) / 2, w, h);
         } else {
           ctx.fillStyle = '#555555';
@@ -2221,12 +2381,13 @@
     busyBatch = true;
     catalogBatchStatus.textContent = 'Preparando envio…';
     updateCatalogSelection();
-    const text = batchText(products);
+    const template = readShareTemplate();
+    const text = formatShareCaption(products, template);
     // Sem compartilhamento nativo, começa a cópia enquanto o clique ainda está ativo.
     const nativeAvailable = typeof navigator.share === 'function' && typeof navigator.canShare === 'function';
     const earlyCopy = nativeAvailable ? null : tryWriteBatchText(text);
     try {
-      const entries = await Promise.all(products.map(readBatchPhoto));
+      const entries = await Promise.all(products.map((item, index) => readBatchPhoto(item, index, template)));
       const files = entries.flatMap(entry => entry.file ? [entry.file] : []);
       const payload = { title: 'Produtos da Loja', text, files };
       const canShare = canShareBatch(files) && !entries.some(entry => entry.missing);
@@ -2492,7 +2653,8 @@
           }),
           [NOTEPAD_KEY]: localStorage.getItem(NOTEPAD_KEY) || '',
           [FILES_KEY]: loadList(FILES_KEY),
-          [EXCLUDED_KEY]: loadList(EXCLUDED_KEY)
+          [EXCLUDED_KEY]: loadList(EXCLUDED_KEY),
+          [SHARE_TEMPLATE_KEY]: readShareTemplate()
         };
         const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
         const link = document.createElement('a');
@@ -2552,7 +2714,9 @@
         !Array.isArray(exclusions) || !exclusions.every(value => typeof value === 'string')) {
       throw new Error('O arquivo precisa conter calendário, notas e histórico de importações válidos.');
     }
-    return [importedEvents, notes, JSON.stringify(importedFiles), JSON.stringify(exclusions)];
+    const template = Object.hasOwn(backup, SHARE_TEMPLATE_KEY)
+      ? JSON.stringify(normalizeShareTemplate(backup[SHARE_TEMPLATE_KEY])) : null;
+    return [importedEvents, notes, JSON.stringify(importedFiles), JSON.stringify(exclusions), template];
   }
 
   async function restoreBackup(serialized) {
@@ -2561,10 +2725,12 @@
     photos = await JarvisLojaPhotoDB.getAllPhotos();
     const previous = backupKeys.map(key => localStorage.getItem(key));
     await commitCalendar(incoming, metadata => {
-      const values = [metadata, ...serialized.slice(1)];
+      const values = [metadata, ...serialized.slice(1).map((value, index) => value ?? previous[index + 1])];
       try {
         backupKeys.forEach(key => localStorage.removeItem(key));
-        backupKeys.forEach((key, index) => localStorage.setItem(key, values[index]));
+        backupKeys.forEach((key, index) => {
+          if (values[index] !== null) localStorage.setItem(key, values[index]);
+        });
       } catch (error) {
         backupKeys.forEach(key => localStorage.removeItem(key));
         backupKeys.forEach((key, index) => {
