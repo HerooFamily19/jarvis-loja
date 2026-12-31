@@ -2155,7 +2155,7 @@
   function drawSharePhoto(image, label) {
     const w = image.naturalWidth || image.width;
     const h = image.naturalHeight || image.height;
-    const barH = label ? Math.max(76, Math.round(h * 0.14)) : 0;
+    const barH = label ? 80 : 0;
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h + barH;
@@ -2163,16 +2163,13 @@
     if (!ctx) throw new Error('Canvas indisponível para preparar a foto');
     ctx.drawImage(image, 0, 0, w, h);
     if (barH) {
-      ctx.fillStyle = '#050505';
+      ctx.fillStyle = '#000000';
       ctx.fillRect(0, h, w, barH);
-      ctx.fillStyle = '#480000';
-      ctx.fillRect(0, h, w, Math.max(6, Math.round(barH * 0.1)));
-      ctx.globalAlpha = 1;
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '900 ' + Math.max(30, Math.round(barH * 0.52)) + 'px Arial, sans-serif';
+      ctx.font = 'bold 44px Arial, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, Math.round(w * 0.06), h + barH / 2, w * 0.70);
+      ctx.fillText(label, 24, h + barH / 2, Math.max(1, w - 48));
     }
     return canvas;
   }
