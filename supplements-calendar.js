@@ -1529,7 +1529,7 @@
           <select id="loja-share-template-position">
             <option value="bottom">Embaixo da imagem</option>
             <option value="top">Em cima da imagem</option>
-            <option value="caption">Como legenda (texto separado)</option>
+            <option value="caption">Legenda abaixo da foto (colar com Ctrl+V)</option>
           </select>
         </label>
         <label>Cabeçalho opcional<input type="text" id="loja-share-template-header"></label>
@@ -2532,14 +2532,14 @@
       : 'A cópia automática foi bloqueada. Copie a legenda abaixo.';
   }
 
-  // Data na foto (em cima/embaixo) ou, no modo legenda, foto sem faixa com o texto também copiado para colar.
+  // Data na foto (em cima/embaixo) ou, no modo legenda, foto sem faixa e texto copiado para colar no campo de legenda.
   function shareWithCaption(entry, template) {
     if (template.datePosition !== 'caption') return navigator.share({ files: [entry.file] });
     const text = formatShareCaption([entry.item], template);
     const bytes = Uint8Array.from(atob(entry.data.split(',')[1]), character => character.charCodeAt(0));
     const file = new File([bytes], entry.file.name, { type: 'image/jpeg' });
     navigator.clipboard?.writeText(text).catch(() => {});
-    return navigator.share({ files: [file], text });
+    return navigator.share({ files: [file] });
   }
 
   async function sendCatalogProduct(item) {
