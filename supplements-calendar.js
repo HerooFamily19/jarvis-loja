@@ -1459,6 +1459,8 @@
         <div class="loja-selection-controls">
           <button type="button" id="loja-catalog-select-all" aria-pressed="false">☑️ Selecionar Todos</button>
           <span id="loja-catalog-selected-count" role="status">0 selecionados</span>
+          <button type="button" id="loja-catalog-clear" hidden>✖ Desmarcar</button>
+          <button type="button" id="loja-catalog-delete" hidden>🗑 Excluir Selecionados</button>
           <span id="loja-catalog-batch-status" role="status"></span>
         </div>
         <div id="loja-group-notice" hidden>
@@ -1525,13 +1527,6 @@
             <option value="custom">Mensagem Completa (Cabeçalho + Itens + Rodapé)</option>
           </select>
         </label>
-        <label>Onde colocar a data
-          <select id="loja-share-template-position">
-            <option value="bottom">Embaixo da imagem</option>
-            <option value="top">Em cima da imagem</option>
-            <option value="caption">Legenda abaixo da foto (colar com Ctrl+V)</option>
-          </select>
-        </label>
         <label>Cabeçalho opcional<input type="text" id="loja-share-template-header"></label>
         <label>Rodapé opcional<input type="text" id="loja-share-template-footer"></label>
         <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-strip"> Remover prefixo de quantidade (ex: 01 Unid -, 02 Unid -)</label>
@@ -1560,7 +1555,7 @@
         <button type="button" id="loja-queue-send"></button>
         <button type="button" id="loja-queue-skip">⏭ Pular</button>
         <button type="button" id="loja-queue-copy-caption">📋 Copiar legenda</button>
-        <button type="button" id="loja-queue-send-all">⚡ Enviar Todos de Uma Vez (Data na Foto)</button>
+        <button type="button" id="loja-queue-send-all">⚡ Enviar Todos de Uma Vez</button>
       </div>
     </dialog>
     <dialog id="loja-batch-dialog" class="loja-dialog" aria-labelledby="loja-batch-title">
@@ -1633,6 +1628,9 @@
   let visibleCatalogIds = [];
   let busyBatch = false;
 
+  const catalogClear = byId('loja-catalog-clear');
+  const catalogDelete = byId('loja-catalog-delete');
+
   function updateCatalogSelection() {
     const count = catalogSelection.size;
     const allVisible = visibleCatalogIds.length > 0 && visibleCatalogIds.every(id => catalogSelection.has(id));
@@ -1641,6 +1639,8 @@
     catalogSelectAll.setAttribute('aria-pressed', String(allVisible));
     catalogSelectedCount.textContent = count + (count === 1 ? ' selecionado' : ' selecionados');
     batchSend.hidden = count === 0;
+    catalogClear.hidden = catalogDelete.hidden = count === 0;
+    catalogDelete.textContent = '🗑 Excluir Selecionados (' + count + ')';
     batchSend.disabled = busyBatch;
     batchSend.textContent = '📲 Enviar Selecionados (' + count + ')';
   }
@@ -1660,6 +1660,47 @@
       else catalogSelection.add(id);
     }
     renderCatalog();
+  });
+
+  catalogClear.addEventListener('click', () => {
+    catalogSelection.clear();
+    catalogBatchStatus.textContent = '';
+    renderCatalog();
+    catalogTitle.focus();
+  });
+  catalogDelete.addEventListener('click', async () => {
+    const ids = new Set(catalogSelection);
+    const chosen = loadCalendar().filter(item => ids.has(item.id));
+    if (!chosen.length || busyBatch) return;
+    const names = chosen.slice(0, 5).map(item => '• ' + cleanProduct(item.product)).join('\n');
+    const rest = chosen.length > 5 ? '\n… e mais ' + (chosen.length - 5) : '';
+    if (!window.confirm('Excluir ' + chosen.length + ' produto(s) do calendário, junto com as fotos?\n\n' +
+        names + rest + '\n\nEssa ação não pode ser desfeita.')) return;
+    catalogDelete.disabled = true;
+    try {
+      await queueCalendar(async () => {
+        const current = loadCalendar();
+        const removed = current.filter(item => ids.has(item.id));
+        await saveEvents(current.filter(item => !ids.has(item.id)));
+        // Mesma regra da exclusão individual: não deixa as notas recriarem o produto.
+        const noted = readNotepad(noteField.value).entries;
+        const excluded = new Set(loadList(EXCLUDED_KEY));
+        for (const item of removed) {
+          const key = eventKey(item);
+          if (item.editedFrom || item.sourceFiles?.length || noted.has(key)) {
+            excluded.add(key);
+            if (item.editedFrom) excluded.add(item.editedFrom);
+          }
+        }
+        localStorage.setItem(EXCLUDED_KEY, JSON.stringify([...excluded]));
+        catalogBatchStatus.textContent = removed.length + ' produto(s) excluído(s).';
+        catalogTitle.focus();
+      });
+    } catch (error) {
+      catalogBatchStatus.textContent = 'Falha ao excluir: ' + error.message;
+    } finally {
+      catalogDelete.disabled = false;
+    }
   });
 
   function filteredProducts(query, allMonths = false) {
@@ -2027,7 +2068,7 @@
   let groupCopyBusy = false;
 
   const shareTemplateDefaults = Object.freeze({
-    mode: 'full_date_short_year', header: '', stripQty: true, footer: '', stampOnImage: true, datePosition: 'bottom'
+    mode: 'full_date_short_year', header: '', stripQty: true, footer: '', stampOnImage: true
   });
 
   function normalizeShareTemplate(value) {
@@ -2036,8 +2077,7 @@
       header: typeof value?.header === 'string' ? value.header.trim() : '',
       stripQty: typeof value?.stripQty === 'boolean' ? value.stripQty : shareTemplateDefaults.stripQty,
       footer: typeof value?.footer === 'string' ? value.footer.trim() : '',
-      stampOnImage: shareTemplateDefaults.stampOnImage,
-      datePosition: ['bottom', 'top', 'caption'].includes(value?.datePosition) ? value.datePosition : shareTemplateDefaults.datePosition
+      stampOnImage: shareTemplateDefaults.stampOnImage
     };
   }
 
@@ -2082,7 +2122,6 @@
   const templateHeader = byId('loja-share-template-header');
   const templateFooter = byId('loja-share-template-footer');
   const templateStrip = byId('loja-share-template-strip');
-  const templatePosition = byId('loja-share-template-position');
   const templatePreview = byId('loja-share-template-preview');
   const templateStampPreview = byId('loja-share-template-stamp-preview');
   const templateStatus = byId('loja-share-template-status');
@@ -2090,7 +2129,7 @@
   function draftShareTemplate() {
     return normalizeShareTemplate({
       mode: templateMode.value, header: templateHeader.value, footer: templateFooter.value,
-      stripQty: templateStrip.checked, datePosition: templatePosition.value
+      stripQty: templateStrip.checked
     });
   }
 
@@ -2101,9 +2140,7 @@
       filteredProducts(searchKey(catalogSearch.value))[0] || { product: '01 Unid - Best Whey Toddy', date: '2027-02-11' }
     ];
     templatePreview.textContent = formatShareCaption(products, template);
-    templateStampPreview.hidden = template.datePosition === 'caption';
-    templateStampPreview.textContent = 'Faixa ' + (template.datePosition === 'top' ? 'em cima' : 'embaixo') +
-      ' da foto: ' + shareStampDate(products[0]);
+    templateStampPreview.hidden = true;
     templateHeader.disabled = templateFooter.disabled = template.mode !== 'custom';
   }
 
@@ -2113,7 +2150,6 @@
     templateHeader.value = template.header;
     templateFooter.value = template.footer;
     templateStrip.checked = template.stripQty;
-    templatePosition.value = template.datePosition;
     templateStatus.hidden = true;
     renderShareTemplatePreview();
     templateDialog.showModal();
@@ -2160,32 +2196,13 @@
     return drawSharePhoto(image, label);
   }
 
-  function drawSharePhoto(image, label) {
-    const w = image.naturalWidth || image.width;
-    const h = image.naturalHeight || image.height;
-    const barH = label ? 80 : 0;
+  function drawSharePhoto(image) {
     const canvas = document.createElement('canvas');
-    // O WhatsApp corta a miniatura de fotos muito altas: as margens laterais mantêm a faixa visível.
-    canvas.width = barH ? Math.max(w, Math.ceil((h + barH) * 0.75)) : w;
-    canvas.height = h + barH;
-    const onTop = readShareTemplate().datePosition === 'top';
-    const barY = onTop ? 0 : h;
+    canvas.width = image.naturalWidth || image.width;
+    canvas.height = image.naturalHeight || image.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas indisponível para preparar a foto');
-    if (canvas.width > w) {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    }
-    ctx.drawImage(image, Math.round((canvas.width - w) / 2), onTop ? barH : 0, w, h);
-    if (barH) {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, barY, canvas.width, barH);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 44px Arial, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, 24, barY + barH / 2, Math.max(1, canvas.width - 48));
-    }
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     return canvas;
   }
 
@@ -2532,14 +2549,10 @@
       : 'A cópia automática foi bloqueada. Copie a legenda abaixo.';
   }
 
-  // Data na foto (em cima/embaixo) ou, no modo legenda, foto sem faixa e texto copiado para colar no campo de legenda.
+  // Envia a foto sem nada escrito nela; a data é copiada para colar no campo de legenda do WhatsApp.
   function shareWithCaption(entry, template) {
-    if (template.datePosition !== 'caption') return navigator.share({ files: [entry.file] });
-    const text = formatShareCaption([entry.item], template);
-    const bytes = Uint8Array.from(atob(entry.data.split(',')[1]), character => character.charCodeAt(0));
-    const file = new File([bytes], entry.file.name, { type: 'image/jpeg' });
-    navigator.clipboard?.writeText(text).catch(() => {});
-    return navigator.share({ files: [file] });
+    navigator.clipboard?.writeText(formatShareCaption([entry.item], template)).catch(() => {});
+    return navigator.share({ files: [entry.file] });
   }
 
   async function sendCatalogProduct(item) {
@@ -2661,7 +2674,7 @@
   function showStampedBatchAssistant(entries, missingCount) {
     batchContents = { entries };
     batchPhotos.replaceChildren(...entries.map(batchPhotoRow));
-    batchFeedback.textContent = 'Copie a grade ou as fotos com a data estampada para colar no WhatsApp.' +
+    batchFeedback.textContent = 'Copie a grade ou as fotos para colar no WhatsApp.' +
       (missingCount ? ' ' + missingCount + ' item(ns) sem foto disponível.' : '');
     batchDialog.showModal();
   }
