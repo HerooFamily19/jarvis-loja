@@ -1431,7 +1431,7 @@
     titleGroup.className = 'loja-branded-title';
     const version = document.createElement('span');
     version.id = 'loja-app-version';
-    version.textContent = 'v07.31';
+    version.textContent = 'v07.32';
     const signature = document.createElement('span');
     signature.id = 'loja-owner-signature';
     signature.textContent = 'Ass : Fernando Araújo';
@@ -2051,6 +2051,11 @@
     return shortDate(item.date) + '/' + item.date.slice(2, 4);
   }
 
+  function shareStampLabel(item, template) {
+    const date = shareStampDate(item);
+    return template.header ? template.header + ' — ' + date : date;
+  }
+
   function sharePhotoLabel(item, template) {
     return shortDate(item.date) + ' — ' + shareProductName(item, template);
   }
@@ -2095,7 +2100,7 @@
     ];
     templatePreview.textContent = formatShareCaption(products, template);
     templateStampPreview.hidden = !template.stampOnImage;
-    templateStampPreview.textContent = 'Faixa na foto: ' + shareStampDate(products[0]);
+    templateStampPreview.textContent = 'Faixa na foto: ' + shareStampLabel(products[0], template);
     templateHeader.disabled = templateFooter.disabled = template.mode !== 'custom';
   }
 
@@ -2154,8 +2159,8 @@
 
   function drawSharePhoto(image, label) {
     const canvas = document.createElement('canvas');
-    canvas.width = image.naturalWidth || image.width || 800;
-    canvas.height = image.naturalHeight || image.height || 800;
+    canvas.width = image.naturalWidth || image.width;
+    canvas.height = image.naturalHeight || image.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas indisponível para preparar a foto');
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
@@ -2163,17 +2168,17 @@
       const barH = Math.max(64, Math.round(canvas.height * 0.14));
       const y = Math.max(0, canvas.height - barH);
       const visibleHeight = canvas.height - y;
-      const border = Math.min(Math.max(5, Math.round(barH * 0.08)), visibleHeight);
+      const border = Math.min(5, visibleHeight);
       ctx.fillStyle = '#050505';
       ctx.fillRect(0, y, canvas.width, visibleHeight);
       ctx.fillStyle = '#480000';
       ctx.fillRect(0, y, canvas.width, border);
       ctx.fillStyle = '#FFFFFF';
-      const fontSize = Math.min(Math.max(1, visibleHeight - border), Math.max(24, Math.round(barH * 0.52)));
+      const fontSize = Math.max(26, Math.round(barH * 0.52));
       ctx.font = '900 ' + fontSize + 'px Montserrat, Arial, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, canvas.width / 2, y + (visibleHeight + border) / 2, canvas.width * 0.92);
+      ctx.fillText(label, canvas.width / 2, canvas.height - visibleHeight / 2, canvas.width * 0.92);
     }
     return canvas;
   }
@@ -2198,9 +2203,9 @@
     return canvasToPhotoPng(await sharePhotoCanvas(photo, label));
   }
 
-  async function groupPhotoPng(event) {
+  async function groupPhotoPng(event, template) {
     const photo = await JarvisLojaPhotoDB.getPhoto(event.id) || event.imageData;
-    return groupPhotoDataPng(photo, shareStampDate(event));
+    return groupPhotoDataPng(photo, shareStampLabel(event, template));
   }
 
   async function copyGroupCaption() {
@@ -2231,7 +2236,7 @@
           typeof navigator.clipboard?.write === 'function') {
         try {
           // A escrita começa no clique enquanto o PNG é preparado, preservando a ativação do navegador.
-          const pngBlob = groupPhotoPng(item);
+          const pngBlob = groupPhotoPng(item, template);
           pngBlob.catch(() => {});
           await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
           groupStatus.textContent = '✅ Foto copiada! Abra o grupo do WhatsApp e aperte Ctrl + V';
@@ -2264,7 +2269,7 @@
 
   async function buildShareEntry(item, index, template, data, decodedImage) {
     const name = shareProductName(item, template);
-    const stamp = shareStampDate(item);
+    const stamp = shareStampLabel(item, template);
     const file = await buildStampedImageFile(data, stamp, sharedPhotoFilename(name, index), decodedImage);
     return { item, name, data, stamp, file };
   }
@@ -2279,7 +2284,7 @@
     if (!validPhoto(data)) data = item.imageData;
     const name = shareProductName(item, template);
     if (!validPhoto(data)) return { item, name, missing: Boolean(item.hasImage) };
-    const stamp = shareStampDate(item);
+    const stamp = shareStampLabel(item, template);
     try {
       return await buildShareEntry(item, index, template, data);
     } catch {
@@ -2541,7 +2546,7 @@
     }
     if (!entry.file || !canShareBatch([entry.file])) return copyProductForGroup(item);
     try {
-      await navigator.share({ files: [entry.file], text: formatShareCaption([item], template) });
+      await navigator.share({ files: [entry.file] });
     } catch (error) {
       if (error.name === 'AbortError') return;
       // Uma nova interação pode reativar o compartilhamento após a leitura do IndexedDB.
@@ -2567,7 +2572,7 @@
     try {
       if (entry.file ? canShareBatch([entry.file]) : typeof navigator.share === 'function') {
         try {
-          await navigator.share(entry.file ? { files: [entry.file], text } : { text });
+          await navigator.share(entry.file ? { files: [entry.file] } : { text });
           advanceShareQueue(queue);
           return;
         } catch (error) {
