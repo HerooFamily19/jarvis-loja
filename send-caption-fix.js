@@ -6,13 +6,46 @@
     return iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(2, 4);
   }
 
-  function findDateForFile(file, events, fallbackText) {
+  async function copyTextGuaranteed(text) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {}
+    }
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    } catch {}
+  }
+
+  function getCheckedDatesInOrder(events) {
+    const checkedBoxes = Array.from(document.querySelectorAll('#loja-catalog-list input[type="checkbox"]:checked'));
+    return checkedBoxes.map(cb => {
+      const row = cb.closest('li');
+      const badge = row?.querySelector('span')?.textContent?.trim() || '';
+      if (/^\d{2}\/\d{2}\/\d{2,4}$/.test(badge)) return badge;
+      const titleText = row?.querySelector('strong')?.textContent?.trim() || '';
+      const ev = events.find(e => titleText && e.product.includes(titleText));
+      return ev ? formatBRShort(ev.date) : '';
+    });
+  }
+
+  function findDateForFile(file, index, events, checkedDates, fallbackText) {
     const cleanName = (file.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const match = events.find(ev =>
       (file.name && file.name.includes(ev.id)) ||
       (cleanName && cleanName.includes(ev.product.slice(0, 14).toLowerCase().replace(/[^a-z0-9]/g, '')))
     );
     if (match) return formatBRShort(match.date);
+    if (checkedDates[index]) return checkedDates[index];
     const rx = String(fallbackText || '').match(/\b\d{2}\/\d{2}(?:\/\d{2,4})?\b/);
     return rx ? rx[0] : '';
   }
@@ -29,20 +62,20 @@
         events = JSON.parse(localStorage.getItem('jarvis_supplements_calendar_v1') || '[]');
       } catch {}
 
-      const items = data.files.map(file => ({
+      const checkedDates = getCheckedDatesInOrder(events);
+      const items = data.files.map((file, idx) => ({
         file,
-        date: findDateForFile(file, events, data.text)
+        date: findDateForFile(file, idx, events, checkedDates, data.text)
       }));
 
-      // Envio de 1 foto: manda 1 foto + 1 texto para a legenda ir abaixo da foto
+      // 1 foto: copia a data garantidamente para Ctrl+V e abre o compartilhar da foto
       if (items.length === 1) {
-        return originalShare({
-          files: [items[0].file],
-          text: items[0].date || data.text || ''
-        });
+        const caption = items[0].date || data.text || '';
+        await copyTextGuaranteed(caption);
+        return originalShare({ files: [items[0].file] });
       }
 
-      // Envio de várias fotos: dispara 1 por vez para cada foto levar sua data abaixo
+      // Várias fotos: fila sequencial copiando cada data garantidamente para Ctrl+V
       return new Promise((resolve) => {
         let index = 0;
         const overlay = document.createElement('div');
@@ -51,8 +84,9 @@
           <div style="width:min(380px,92vw);background:#050505;border:1px solid #480000;border-radius:12px;padding:18px;color:#fff;text-align:center;">
             <strong id="seq-title" style="font-size:15px;"></strong>
             <div style="margin:12px 0;"><img id="seq-img" style="max-height:190px;border-radius:8px;border:1px solid #480000;"></div>
-            <p id="seq-date" style="font-size:18px;font-weight:800;color:#fff;margin:8px 0;"></p>
-            <div style="display:flex;gap:8px;justify-content:center;margin-top:14px;">
+            <p id="seq-date" style="font-size:18px;font-weight:800;color:#fff;margin:6px 0;"></p>
+            <small style="color:#aaa;display:block;margin-bottom:10px;">Ao abrir o WhatsApp, aperte Ctrl+V na legenda</small>
+            <div style="display:flex;gap:8px;justify-content:center;">
               <button id="seq-send" type="button" style="flex:1;padding:10px;background:#480000;border:1px solid #fff;color:#fff;border-radius:8px;font-weight:700;cursor:pointer;">📲 Enviar Este</button>
               <button id="seq-close" type="button" style="padding:10px 14px;background:#18181b;border:1px solid #555;color:#fff;border-radius:8px;cursor:pointer;">Fechar</button>
             </div>
@@ -74,8 +108,9 @@
 
         overlay.querySelector('#seq-send').onclick = async () => {
           const current = items[index];
+          await copyTextGuaranteed(current.date || '');
           try {
-            await originalShare({ files: [current.file], text: current.date || '' });
+            await originalShare({ files: [current.file] });
           } catch {}
           index++;
           updateCard();
