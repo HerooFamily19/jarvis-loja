@@ -1525,10 +1525,16 @@
             <option value="custom">Mensagem Completa (Cabeçalho + Itens + Rodapé)</option>
           </select>
         </label>
+        <label>Onde colocar a data
+          <select id="loja-share-template-position">
+            <option value="bottom">Embaixo da imagem</option>
+            <option value="top">Em cima da imagem</option>
+            <option value="caption">Como legenda (texto separado)</option>
+          </select>
+        </label>
         <label>Cabeçalho opcional<input type="text" id="loja-share-template-header"></label>
         <label>Rodapé opcional<input type="text" id="loja-share-template-footer"></label>
         <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-strip"> Remover prefixo de quantidade (ex: 01 Unid -, 02 Unid -)</label>
-        <label class="loja-template-toggle"><input type="checkbox" id="loja-share-template-stamp" checked disabled> Estampar data na base da foto ao enviar (automático)</label>
         <section aria-labelledby="loja-share-template-preview-title">
           <strong id="loja-share-template-preview-title">Pré-visualização da legenda</strong>
           <pre id="loja-share-template-preview" aria-live="polite"></pre>
@@ -1554,7 +1560,7 @@
         <button type="button" id="loja-queue-send"></button>
         <button type="button" id="loja-queue-skip">⏭ Pular</button>
         <button type="button" id="loja-queue-copy-caption">📋 Copiar legenda</button>
-        <button type="button" id="loja-queue-send-all">⚡ Enviar Todos de Uma Vez (Data na Base da Foto)</button>
+        <button type="button" id="loja-queue-send-all">⚡ Enviar Todos de Uma Vez (Data na Foto)</button>
       </div>
     </dialog>
     <dialog id="loja-batch-dialog" class="loja-dialog" aria-labelledby="loja-batch-title">
@@ -2021,7 +2027,7 @@
   let groupCopyBusy = false;
 
   const shareTemplateDefaults = Object.freeze({
-    mode: 'full_date_short_year', header: '', stripQty: true, footer: '', stampOnImage: true
+    mode: 'full_date_short_year', header: '', stripQty: true, footer: '', stampOnImage: true, datePosition: 'bottom'
   });
 
   function normalizeShareTemplate(value) {
@@ -2030,7 +2036,8 @@
       header: typeof value?.header === 'string' ? value.header.trim() : '',
       stripQty: typeof value?.stripQty === 'boolean' ? value.stripQty : shareTemplateDefaults.stripQty,
       footer: typeof value?.footer === 'string' ? value.footer.trim() : '',
-      stampOnImage: shareTemplateDefaults.stampOnImage
+      stampOnImage: shareTemplateDefaults.stampOnImage,
+      datePosition: ['bottom', 'top', 'caption'].includes(value?.datePosition) ? value.datePosition : shareTemplateDefaults.datePosition
     };
   }
 
@@ -2075,7 +2082,7 @@
   const templateHeader = byId('loja-share-template-header');
   const templateFooter = byId('loja-share-template-footer');
   const templateStrip = byId('loja-share-template-strip');
-  const templateStamp = byId('loja-share-template-stamp');
+  const templatePosition = byId('loja-share-template-position');
   const templatePreview = byId('loja-share-template-preview');
   const templateStampPreview = byId('loja-share-template-stamp-preview');
   const templateStatus = byId('loja-share-template-status');
@@ -2083,7 +2090,7 @@
   function draftShareTemplate() {
     return normalizeShareTemplate({
       mode: templateMode.value, header: templateHeader.value, footer: templateFooter.value,
-      stripQty: templateStrip.checked
+      stripQty: templateStrip.checked, datePosition: templatePosition.value
     });
   }
 
@@ -2094,8 +2101,9 @@
       filteredProducts(searchKey(catalogSearch.value))[0] || { product: '01 Unid - Best Whey Toddy', date: '2027-02-11' }
     ];
     templatePreview.textContent = formatShareCaption(products, template);
-    templateStampPreview.hidden = !template.stampOnImage;
-    templateStampPreview.textContent = 'Faixa na foto: ' + shareStampDate(products[0]);
+    templateStampPreview.hidden = template.datePosition === 'caption';
+    templateStampPreview.textContent = 'Faixa ' + (template.datePosition === 'top' ? 'em cima' : 'embaixo') +
+      ' da foto: ' + shareStampDate(products[0]);
     templateHeader.disabled = templateFooter.disabled = template.mode !== 'custom';
   }
 
@@ -2105,7 +2113,7 @@
     templateHeader.value = template.header;
     templateFooter.value = template.footer;
     templateStrip.checked = template.stripQty;
-    templateStamp.checked = template.stampOnImage;
+    templatePosition.value = template.datePosition;
     templateStatus.hidden = true;
     renderShareTemplatePreview();
     templateDialog.showModal();
@@ -2157,19 +2165,26 @@
     const h = image.naturalHeight || image.height;
     const barH = label ? 80 : 0;
     const canvas = document.createElement('canvas');
-    canvas.width = w;
+    // O WhatsApp corta a miniatura de fotos muito altas: as margens laterais mantêm a faixa visível.
+    canvas.width = barH ? Math.max(w, Math.ceil((h + barH) * 0.75)) : w;
     canvas.height = h + barH;
+    const onTop = readShareTemplate().datePosition === 'top';
+    const barY = onTop ? 0 : h;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas indisponível para preparar a foto');
-    ctx.drawImage(image, 0, 0, w, h);
+    if (canvas.width > w) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.drawImage(image, Math.round((canvas.width - w) / 2), onTop ? barH : 0, w, h);
     if (barH) {
       ctx.fillStyle = '#000000';
-      ctx.fillRect(0, h, w, barH);
+      ctx.fillRect(0, barY, canvas.width, barH);
       ctx.fillStyle = '#FFFFFF';
       ctx.font = 'bold 44px Arial, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, 24, h + barH / 2, Math.max(1, w - 48));
+      ctx.fillText(label, 24, barY + barH / 2, Math.max(1, canvas.width - 48));
     }
     return canvas;
   }
@@ -2517,8 +2532,9 @@
       : 'A cópia automática foi bloqueada. Copie a legenda abaixo.';
   }
 
-  // Envia a foto sem faixa, com a data como legenda (e copiada para colar, se o WhatsApp ignorar o texto).
+  // Data na foto (em cima/embaixo) ou, no modo legenda, foto sem faixa com o texto também copiado para colar.
   function shareWithCaption(entry, template) {
+    if (template.datePosition !== 'caption') return navigator.share({ files: [entry.file] });
     const text = formatShareCaption([entry.item], template);
     const bytes = Uint8Array.from(atob(entry.data.split(',')[1]), character => character.charCodeAt(0));
     const file = new File([bytes], entry.file.name, { type: 'image/jpeg' });
