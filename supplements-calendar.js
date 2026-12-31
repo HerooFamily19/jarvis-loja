@@ -2154,21 +2154,23 @@
 
   function drawSharePhoto(image, label) {
     const canvas = document.createElement('canvas');
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
+    canvas.width = image.naturalWidth || image.width || 800;
+    canvas.height = image.naturalHeight || image.height || 800;
     const ctx = canvas.getContext('2d');
-    ctx.drawImage(image, 0, 0);
+    if (!ctx) throw new Error('Canvas indisponível para preparar a foto');
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     if (label) {
-      const barH = Math.max(54, Math.round(canvas.height * 0.14));
+      const barH = Math.max(64, Math.round(canvas.height * 0.14));
       const y = Math.max(0, canvas.height - barH);
       const visibleHeight = canvas.height - y;
-      const border = Math.min(4, visibleHeight);
+      const border = Math.min(Math.max(5, Math.round(barH * 0.08)), visibleHeight);
       ctx.fillStyle = '#050505';
       ctx.fillRect(0, y, canvas.width, visibleHeight);
       ctx.fillStyle = '#480000';
       ctx.fillRect(0, y, canvas.width, border);
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold ' + Math.max(1, Math.floor((visibleHeight - border) * 0.58)) + 'px sans-serif';
+      const fontSize = Math.min(Math.max(1, visibleHeight - border), Math.max(24, Math.round(barH * 0.52)));
+      ctx.font = '900 ' + fontSize + 'px Montserrat, Arial, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(label, canvas.width / 2, y + (visibleHeight + border) / 2, canvas.width * 0.92);
@@ -2178,17 +2180,18 @@
 
   async function buildStampedImageFile(dataUrl, dateLabel, fileName, decodedImage) {
     const imageType = 'image/jpeg';
+    const label = String(dateLabel || '').trim() || 'Sem data';
     let bytes;
     if (decodedImage) {
       // Uma imagem já decodificada permite codificar ainda durante o clique.
-      const jpeg = drawSharePhoto(decodedImage, dateLabel).toDataURL(imageType, 0.94);
+      const jpeg = drawSharePhoto(decodedImage, label).toDataURL(imageType, 0.92);
       if (!validPhoto(jpeg)) throw new Error('Conversão da foto indisponível');
       bytes = Uint8Array.from(atob(jpeg.split(',')[1]), character => character.charCodeAt(0));
     } else {
-      const canvas = await sharePhotoCanvas(dataUrl, dateLabel);
-      bytes = await canvasToPhotoBlob(canvas, imageType, 0.94);
+      const canvas = await sharePhotoCanvas(dataUrl, label);
+      bytes = await canvasToPhotoBlob(canvas, imageType, 0.92);
     }
-    return new File([bytes], fileName, { type: imageType });
+    return new File([bytes], fileName || 'produto.jpg', { type: imageType });
   }
 
   async function groupPhotoDataPng(photo, label) {
