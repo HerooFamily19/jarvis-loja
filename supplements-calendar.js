@@ -2517,6 +2517,15 @@
       : 'A cópia automática foi bloqueada. Copie a legenda abaixo.';
   }
 
+  // Envia a foto sem faixa, com a data como legenda (e copiada para colar, se o WhatsApp ignorar o texto).
+  function shareWithCaption(entry, template) {
+    const text = formatShareCaption([entry.item], template);
+    const bytes = Uint8Array.from(atob(entry.data.split(',')[1]), character => character.charCodeAt(0));
+    const file = new File([bytes], entry.file.name, { type: 'image/jpeg' });
+    navigator.clipboard?.writeText(text).catch(() => {});
+    return navigator.share({ files: [file], text });
+  }
+
   async function sendCatalogProduct(item) {
     if (typeof navigator.share !== 'function' || (!item.hasImage && !validPhoto(item.imageData))) {
       return copyProductForGroup(item);
@@ -2537,7 +2546,7 @@
     }
     if (!entry.file || !canShareBatch([entry.file])) return copyProductForGroup(item);
     try {
-      await navigator.share({ files: [entry.file] });
+      await shareWithCaption(entry, template);
     } catch (error) {
       if (error.name === 'AbortError') return;
       // Uma nova interação pode reativar o compartilhamento após a leitura do IndexedDB.
@@ -2563,7 +2572,7 @@
     try {
       if (entry.file ? canShareBatch([entry.file]) : typeof navigator.share === 'function') {
         try {
-          await navigator.share(entry.file ? { files: [entry.file] } : { text });
+          await (entry.file ? shareWithCaption(entry, queue.template) : navigator.share({ text }));
           advanceShareQueue(queue);
           return;
         } catch (error) {
