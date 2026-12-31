@@ -1247,6 +1247,22 @@
 
   const catalogStyles = document.createElement('style');
   catalogStyles.textContent = String.raw`
+    #supplements-calendar-workspace .loja-branded-header {
+      display: flex; align-items: center; justify-content: space-between; width: 100%;
+      flex-wrap: wrap; gap: 6px 12px;
+    }
+    #supplements-calendar-workspace .loja-branded-title {
+      display: flex; align-items: center; flex-wrap: wrap; min-width: 0;
+    }
+    #loja-app-version {
+      margin-left: 10px; padding: 2px 9px; font-size: 11px; font-weight: 800;
+      background: #480000; border: 1px solid rgba(255,255,255,.45); border-radius: 999px;
+      color: #FFFFFF; letter-spacing: .06em; white-space: nowrap;
+    }
+    #loja-owner-signature {
+      margin-left: auto; font-size: 12px; font-weight: 700; color: #FFFFFF;
+      opacity: .9; letter-spacing: .08em; white-space: nowrap;
+    }
     #supplements-calendar-workspace #loja-catalog-modal {
       width: min(560px, calc(100% - 24px)); padding: 0; overflow: hidden;
     }
@@ -1406,6 +1422,23 @@
     .loja-photo-feedback:not(:empty) { margin-top: 6px; }
   `;
   document.head.append(catalogStyles);
+
+  const storeTitle = byId('loja-title');
+  const storeHeader = storeTitle?.parentElement;
+  if (storeHeader && workspace.contains(storeTitle) && !byId('loja-app-version')) {
+    storeHeader.classList.add('loja-branded-header');
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'loja-branded-title';
+    const version = document.createElement('span');
+    version.id = 'loja-app-version';
+    version.textContent = 'v07.31';
+    const signature = document.createElement('span');
+    signature.id = 'loja-owner-signature';
+    signature.textContent = 'Ass : Fernando Araújo';
+    storeTitle.before(titleGroup);
+    titleGroup.append(storeTitle, version);
+    storeHeader.append(signature);
+  }
 
   const catalogButton = document.createElement('button');
   catalogButton.type = 'button';
@@ -2126,20 +2159,36 @@
     const ctx = canvas.getContext('2d');
     ctx.drawImage(image, 0, 0);
     if (label) {
-      const height = Math.max(1, Math.round(canvas.height * 0.11));
-      const y = canvas.height - height;
-      const border = Math.min(3, height);
-      ctx.fillStyle = 'rgba(5, 5, 5, 0.88)';
-      ctx.fillRect(0, y, canvas.width, height);
+      const barH = Math.max(54, Math.round(canvas.height * 0.14));
+      const y = Math.max(0, canvas.height - barH);
+      const visibleHeight = canvas.height - y;
+      const border = Math.min(4, visibleHeight);
+      ctx.fillStyle = '#050505';
+      ctx.fillRect(0, y, canvas.width, visibleHeight);
       ctx.fillStyle = '#480000';
       ctx.fillRect(0, y, canvas.width, border);
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold ' + Math.max(1, Math.floor((height - border) * 0.62)) + 'px sans-serif';
+      ctx.font = 'bold ' + Math.max(1, Math.floor((visibleHeight - border) * 0.58)) + 'px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, canvas.width / 2, y + (height + border) / 2, canvas.width * 0.92);
+      ctx.fillText(label, canvas.width / 2, y + (visibleHeight + border) / 2, canvas.width * 0.92);
     }
     return canvas;
+  }
+
+  async function buildStampedImageFile(dataUrl, dateLabel, fileName, decodedImage) {
+    const imageType = 'image/jpeg';
+    let bytes;
+    if (decodedImage) {
+      // Uma imagem já decodificada permite codificar ainda durante o clique.
+      const jpeg = drawSharePhoto(decodedImage, dateLabel).toDataURL(imageType, 0.94);
+      if (!validPhoto(jpeg)) throw new Error('Conversão da foto indisponível');
+      bytes = Uint8Array.from(atob(jpeg.split(',')[1]), character => character.charCodeAt(0));
+    } else {
+      const canvas = await sharePhotoCanvas(dataUrl, dateLabel);
+      bytes = await canvasToPhotoBlob(canvas, imageType, 0.94);
+    }
+    return new File([bytes], fileName, { type: imageType });
   }
 
   async function groupPhotoDataPng(photo, label) {
@@ -2210,12 +2259,11 @@
     return (index + 1) + '-' + (slug || 'produto') + '.jpg';
   }
 
-  function buildShareEntry(item, index, template, data, stampedBytes) {
+  async function buildShareEntry(item, index, template, data, decodedImage) {
     const name = shareProductName(item, template);
-    return {
-      item, name, data, stamp: shareStampDate(item),
-      file: new File([stampedBytes], sharedPhotoFilename(name, index), { type: 'image/jpeg' })
-    };
+    const stamp = shareStampDate(item);
+    const file = await buildStampedImageFile(data, stamp, sharedPhotoFilename(name, index), decodedImage);
+    return { item, name, data, stamp, file };
   }
 
   async function readBatchPhoto(item, index, template) {
@@ -2230,8 +2278,7 @@
     if (!validPhoto(data)) return { item, name, missing: Boolean(item.hasImage) };
     const stamp = shareStampDate(item);
     try {
-      const bytes = await canvasToPhotoBlob(await sharePhotoCanvas(data, stamp), 'image/jpeg', 0.94);
-      return buildShareEntry(item, index, template, data, bytes);
+      return await buildShareEntry(item, index, template, data);
     } catch {
       return { item, name, data, stamp, missing: true };
     }
@@ -2482,10 +2529,7 @@
       const img = row?.querySelector('.loja-product-thumbnail img');
       // Usa a miniatura já decodificada para manter a ativação do clique no compartilhamento nativo.
       if (img?.complete && img.naturalWidth && validPhoto(item.imageData) && img.src === item.imageData) {
-        const jpeg = drawSharePhoto(img, shareStampDate(item)).toDataURL('image/jpeg', 0.94);
-        if (!validPhoto(jpeg)) throw new Error('Conversão da foto indisponível');
-        const bytes = Uint8Array.from(atob(jpeg.split(',')[1]), character => character.charCodeAt(0));
-        entry = buildShareEntry(item, 0, template, item.imageData, bytes);
+        entry = await buildShareEntry(item, 0, template, item.imageData, img);
       } else {
         entry = await readBatchPhoto(item, 0, template);
       }
